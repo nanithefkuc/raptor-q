@@ -1,0 +1,42 @@
+[package]
+name = "raptor-q"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+description = "RFC 6330 RaptorQ encoding and decoding."
+repository = "https://github.com/nanithefkuc/raptor-q"
+readme = "README.md"
+exclude = ["/.github", "/.plans"]
+
+[features]
+default = ["std", "simd"]
+std = ["fgf/std", "gfm/std"]
+simd = ["std", "fgf/simd", "gfm/simd"]
+# Unstable access to frozen tables, row streams, and solve statistics, for
+# benchmarks and experimentation. Not covered by any compatibility promise.
+internals = []
+# Deferred until measured.
+# parallel = ["std", "dep:rayon"]
+
+[dependencies]
+# Local paths until the pinned revisions are published upstream; swap to
+# `git = ".../fgf", rev = "..."` / `git = ".../gfm", rev = "..."` in the same
+# sitting as the ecosystem pin bump. `fgf::Gf8D` (polynomial 0x11D, generator
+# 2) is the RFC 6330 octet field; `gfm::Hybrid` is the inactivation solver.
+fgf = { path = "../fgf", default-features = false }
+gfm = { path = "../gfm", default-features = false }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "codec"
+harness = false
+
+# `gfm` resolves its `fgf` dependency by git revision; unify it with the
+# local `fgf` above so exactly one field crate (one `Gf8D` type) exists in
+# the graph. Drop this section when both dependencies become rev pins.
+[patch."https://github.com/nanithefkuc/fgf"]
+fgf = { path = "../fgf" }
