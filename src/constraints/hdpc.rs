@@ -60,7 +60,12 @@ pub fn rows(params: &Parameters) -> Vec<Vec<(u32, gf8d::Elem)>> {
     rows
 }
 
-/// Streams the HDPC rows into `sink` with zero right-hand sides.
+/// Streams the HDPC rows into `sink` with zero right-hand sides, as
+/// **deferred** equations: dense rows excluded from sparse-phase
+/// scheduling and released into the dense phase with their pivoted
+/// columns substituted out in one pass. The answer is identical to the
+/// eager push (proven by the frozen differentials); the schedule is not
+/// quadratic in `L`.
 pub(crate) fn push_rows(
     params: &Parameters,
     sym_len: usize,
@@ -77,6 +82,6 @@ pub(crate) fn push_rows(
             support.push(column);
             coeffs.push(coefficient);
         }
-        sink.push_field_row(&support, &coeffs, zeros);
+        sink.push_deferred_field_row(&support, &coeffs, zeros);
     }
 }
