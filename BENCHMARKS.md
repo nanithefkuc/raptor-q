@@ -38,3 +38,32 @@ features (runtime-dispatched `fgf` backend).
   `BENCHMARKS.md`.
 - The decoder re-solves the full system once per newly-sufficient push;
   completions at realistic overhead cost one to three solves.
+
+## Comparison against `cberner/raptorq` (reference implementation)
+
+Pinned at `83cf194` (v2.0.1, Apache-2.0). Same host, same release profile,
+one harness binary, max of three runs per number (`T = 64`, single source
+block; decode keeps 95% of source symbols and repairs to completion).
+Harness methodology mirrors both APIs' natural use.
+
+| Metric | K | `raptor-q` | `raptorq` | Ratio |
+| --- | --- | --- | --- | --- |
+| prepare | 100 | 533 µs | 326 µs | 1.6x slower |
+| prepare | 1000 | 8.8 ms | 1.4 ms | 6.2x slower |
+| prepare | 56403 | 2.03 s | 0.111 s | 18x slower |
+| repair/symbol | 100 | 136 ns | 125 ns | ~parity |
+| repair/symbol | 56403 | 344 ns | 440 ns | 1.3x faster |
+| decode | 1000 | 8.1 ms | 1.4 ms | 5.6x slower |
+| decode | 56403 | 1.97 s | 0.130 s | 15x slower |
+
+Correctness parity: repair symbols are **byte-identical** at identical
+ESIs for K = 100, 1000, and 56403, and each library decodes the other's
+repair packets to the exact source block. This upgrades the frozen-oracle
+guarantee from "independent implementation of the same RFC text" to
+agreement with a second, independent, production implementation.
+
+The remaining prepare/decode gap is in `gfm`'s dense phase and scheduling
+overheads (their `pi_solver` runs packed-word binary elimination; `gfm`'s
+`Ple` carries byte matrices with 32-byte pitch to keep payload operations
+SIMD-shaped). Closing it is upstream `gfm` work with its own measured
+change; repair generation — the steady-state packet path — already leads.
