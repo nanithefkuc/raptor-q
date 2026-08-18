@@ -41,20 +41,21 @@ features (runtime-dispatched `fgf` backend).
 
 ## Comparison against `cberner/raptorq` (reference implementation)
 
-Pinned at `83cf194` (v2.0.1, Apache-2.0). Same host, same release profile,
+Pinned at `83cf194` (v2.0.1, Apache-2.0); re-measured after `gfm`'s second
+scheduling round. Same host, same release profile,
 one harness binary, max of three runs per number (`T = 64`, single source
 block; decode keeps 95% of source symbols and repairs to completion).
 Harness methodology mirrors both APIs' natural use.
 
 | Metric | K | `raptor-q` | `raptorq` | Ratio |
 | --- | --- | --- | --- | --- |
-| prepare | 100 | 533 µs | 326 µs | 1.6x slower |
-| prepare | 1000 | 8.8 ms | 1.4 ms | 6.2x slower |
-| prepare | 56403 | 2.03 s | 0.111 s | 18x slower |
-| repair/symbol | 100 | 136 ns | 125 ns | ~parity |
-| repair/symbol | 56403 | 344 ns | 440 ns | 1.3x faster |
-| decode | 1000 | 8.1 ms | 1.4 ms | 5.6x slower |
-| decode | 56403 | 1.97 s | 0.130 s | 15x slower |
+| prepare | 100 | 357 µs | 186 µs | 1.9x slower |
+| prepare | 1000 | 4.7 ms | 1.5 ms | 3.1x slower |
+| prepare | 56403 | 1.52 s | 0.131 s | 12x slower |
+| repair/symbol | 100 | 93 ns | 117 ns | 1.3x faster |
+| repair/symbol | 56403 | 346 ns | 490 ns | 1.4x faster |
+| decode | 1000 | 4.5 ms | 1.5 ms | 3.1x slower |
+| decode | 56403 | 1.47 s | 0.136 s | 11x slower |
 
 Correctness parity: repair symbols are **byte-identical** at identical
 ESIs for K = 100, 1000, and 56403, and each library decodes the other's
@@ -67,3 +68,10 @@ overheads (their `pi_solver` runs packed-word binary elimination; `gfm`'s
 `Ple` carries byte matrices with 32-byte pitch to keep payload operations
 SIMD-shaped). Closing it is upstream `gfm` work with its own measured
 change; repair generation — the steady-state packet path — already leads.
+
+After `gfm`'s second scheduling round (coefficient-free binary rows,
+edge cache, folded weights, batched deferred release — see `gfm`'s
+`BENCHMARKS.md`), the gap at max K narrowed from 18x to ~12x and repair
+generation leads at every size. The remaining prepare/decode cost is
+`gfm`'s u32-per-column GF(2) row representation versus the reference's
+packed 64-column words.
