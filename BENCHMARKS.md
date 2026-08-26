@@ -39,6 +39,37 @@ features (runtime-dispatched `fgf` backend).
 - The decoder re-solves the full system once per newly-sufficient push;
   completions at realistic overhead cost one to three solves.
 
+## HDPC rows built without sorting
+
+`hdpc::rows()` emitted each row's `(column, coefficient)` pairs in
+descending-column order during the right-to-left recurrence, appended the
+identity column at the end, then sorted each row ascending. Because the
+walked columns are strictly descending and every identity column `kp_s + i`
+exceeds them all, prepending the identity before the walk and reversing in
+place produces exactly the same ascending output — byte-identical under the
+frozen `hdpc_rows_match_oracle_fingerprints` oracle. (A first attempt kept
+the identity last and reversed naively; the same fingerprint guard rejected
+it before landing.) Row vectors also reserve their exact final capacity
+(`kp_s + 1` entries), removing the growth reallocations — roughly 15 MB of
+tuple churn per call at `K' = 56403`.
+
+Paired criterion medians against the saved pre-change baseline (`--quick`,
+pinned CPU, calm windows; the session's noise band was ±5–8%):
+
+| Case | sorted | reversed | change |
+| --- | ---: | ---: | ---: |
+| prepare/56403 | 485.9 ms | 466.8 ms | −3.9% |
+| prepare/1000 | 1.983 ms | 1.870 ms | −5.4% |
+| prepare/100 | 135.5 µs | 123.5 µs | −8.8% |
+| decode/1000 | 2.147 ms | 1.965 ms | −8.7% |
+| decode/10 | 22.7 µs | 20.8 µs | −8.5% |
+| repair/64 (control) | 93.2 ns | 89.2 ns | within noise |
+
+Decode gains exceed prepare gains because decoder construction rebuilds the
+rows for every new block; repair generation is untouched by construction.
+The remaining profile share of HDPC construction is now the scalar
+alpha-recurrence walk itself (<1%).
+
 ## Decoder duplicate detection: open-addressed index
 
 The decoder indexed accepted ESIs in a sorted `Vec<(u32, u32)>`;

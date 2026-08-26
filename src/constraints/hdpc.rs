@@ -28,8 +28,16 @@ pub fn rows(params: &Parameters) -> Vec<Vec<(u32, gf8d::Elem)>> {
     let kp_s = params.k_prime + params.s;
     let alpha = Gf8D::GENERATOR;
 
-    // Per-row (column, coefficient) pairs, built column-major.
-    let mut rows: Vec<Vec<(u32, gf8d::Elem)>> = vec![Vec::new(); h];
+    // Per-row (column, coefficient) pairs, built column-major. Each row
+    // holds at most one entry per column plus its identity tap, so the
+    // exact capacity is known up front: no growth, no reallocation.
+    let mut rows: Vec<Vec<(u32, gf8d::Elem)>> = vec![Vec::with_capacity(kp_s as usize + 1); h];
+    // Identity tap first: the walk below emits descending columns after
+    // it, so one final reversal yields ascending order with the identity
+    // column — larger than every walked column — back in last position.
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.push((kp_s + i as u32, gf8d::Elem::ONE));
+    }
     let mut col = [gf8d::Elem::ZERO; 16];
     for (i, slot) in col.iter_mut().enumerate().take(h) {
         *slot = alpha.pow(i as u64);
@@ -49,9 +57,8 @@ pub fn rows(params: &Parameters) -> Vec<Vec<(u32, gf8d::Elem)>> {
             }
         }
     }
-    for (i, row) in rows.iter_mut().enumerate() {
-        row.push((kp_s + i as u32, gf8d::Elem::ONE));
-        row.sort_unstable_by_key(|&(column, _)| column);
+    for row in &mut rows {
+        row.reverse();
         debug_assert!(
             row.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "HDPC support must be distinct"

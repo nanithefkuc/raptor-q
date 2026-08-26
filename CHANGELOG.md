@@ -36,6 +36,13 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- HDPC row construction emits each row's `(column, coefficient)`
+  pairs in final ascending order by prepending the identity tap and
+  reversing the right-to-left recurrence walk, instead of sorting, and
+  reserves each row's exact capacity up front. Output is byte-identical
+  under the frozen fingerprints; encoder preparation improves ~4% at the
+  largest block size and decoder construction ~9%, with small blocks
+  gaining more.
 - The decoder's duplicate detection replaces its sorted `(ESI, slot)`
   vector — whose insertions shifted memory on every out-of-order
   arrival — with an insert-only open-addressed ESI→slot index sized to
