@@ -70,6 +70,50 @@ rows for every new block; repair generation is untouched by construction.
 The remaining profile share of HDPC construction is now the scalar
 alpha-recurrence walk itself (<1%).
 
+## Object layer: no scratch hops, hoisted sub-block offsets
+
+The encoder gathered every symbol object → scratch → slab (two hops per
+symbol) and decoder reassembly mirrored it; both re-summed the sub-block
+prefix offsets per sub-block per symbol — O(N²) per block. Offsets are now
+hoisted once per construction, and with `N = 1`, where symbols are
+contiguous inside the object, the encoder copies each symbol straight into
+its slab slot while reassembly collapses to one clipped copy per block. A
+whole-block `memcpy` variant was measured first and rejected: **+19%** on
+this host (fresh-page faults interleave badly with the large-copy path);
+per-symbol direct copies won instead.
+
+New `object` group (encode: F = 3.61 MB single max-`K` block, T = 64;
+reassembly: F = 98 KiB, T = 1024, completed decoder built in excluded
+setup). Paired criterion medians:
+
+| Case | before | after | change |
+| --- | ---: | ---: | ---: |
+| encode_setup N=1 | 2.272 ms | 2.146 ms | −5.5% |
+| encode_setup N=16 | 5.318 ms | 3.827 ms | −28% |
+| reassembly N=1 | 12.30 µs | 10.52 µs | −14% |
+| reassembly N=16 | 15.01 µs | 14.80 µs | −1.4% (noise) |
+
+The N=16 win is the offset hoist; N=1's is the removed scratch hop (the
+compiler had not fused the old round-trip). Block-codec controls were flat.
+
+## Decoder completion: copy received source symbols
+
+Full-rank completion regenerated every source symbol through its `Enc`
+support. A received source symbol is a retained equation of the solved
+consistent system, so its accepted bytes equal its regeneration; those
+slots now copy from the ingest slab, skipping the tuple derivation and the
+support XOR chain for ~95% of symbols at low loss. `try_decode`
+re-verification is untouched (it lives in the solver's consistency check);
+the mixed-loss round-trip tests still assert exact recovery. Three paired
+old/new runs, adjacent in time:
+
+| Case | before | after | paired deltas |
+| --- | ---: | ---: | --- |
+| decode/10 | 23.7 µs | 23.7 µs | flat |
+| decode/100 | 150.5 µs | 145.6 µs | −3.4% |
+| decode/1000 | 2.184 ms | 2.108 ms | −3.6%, −5.1%, −1.8% |
+| decode/56403 | 522.6 ms | ~520 ms | −0.9%, −1.8% |
+
 ## Decoder duplicate detection: open-addressed index
 
 The decoder indexed accepted ESIs in a sorted `Vec<(u32, u32)>`;
@@ -107,42 +151,46 @@ and the removed penalty only mattered near max `K`. Controls (`prepare`,
 
 ## Comparison against `cberner/raptorq` (reference implementation)
 
-Pinned at `83cf194` (v2.0.1, Apache-2.0); re-measured after `gfm`'s second
-scheduling round. Same host, same release profile,
-one harness binary, max of three runs per number (`T = 64`, single source
-block; decode keeps 95% of source symbols and repairs to completion).
-Harness methodology mirrors both APIs' natural use.
+Refreshed 2026-08-26 with everything landed: the open-addressed ESI index,
+HDPC rows without sorting, the object-layer copy cuts, and completion
+copying, on top of `gfm` scheduling rounds one through five. Reference
+pinned at `83cf194` (v2.0.1, Apache-2.0); same host (Intel Core Ultra 7
+258V), release profile, pinned CPU, one harness binary, max of three timed
+runs per number, `T = 64`, single source block. Decode keeps 95% of source
+symbols and repairs to completion; each library's minimal repair count is
+probed untimed (both settled on the same counts: 5, 50, 2820), and each
+decodes its own packets to the exact source bytes (asserted by the harness).
+Their repair throughput is one `repair_packets(i, 1)` call per symbol —
+including its per-call `Vec`/packet construction — against our one
+`encode_into` into a caller buffer, so the repair rows are not directly
+comparable with the pre-refresh table's methodology.
 
 | Metric | K | `raptor-q` | `raptorq` | Ratio |
 | --- | --- | --- | --- | --- |
-| prepare | 100 | 357 µs | 186 µs | 1.9x slower |
-| prepare | 1000 | 4.7 ms | 1.5 ms | 3.1x slower |
-| prepare | 56403 | 1.52 s | 0.131 s | 12x slower |
-| repair/symbol | 100 | 93 ns | 117 ns | 1.3x faster |
-| repair/symbol | 56403 | 346 ns | 490 ns | 1.4x faster |
-| decode | 1000 | 4.5 ms | 1.5 ms | 3.1x slower |
-| decode | 56403 | 1.47 s | 0.136 s | 11x slower |
+| prepare | 100 | 0.247 ms | 0.192 ms | 1.28x slower |
+| prepare | 1000 | 2.312 ms | 1.506 ms | 1.54x slower |
+| prepare | 56403 | 527.7 ms | 149.1 ms | 3.54x slower |
+| repair/symbol | 100 | 99.3 ns | 83.4 ns | 1.19x slower |
+| repair/symbol | 56403 | 334.8 ns | 788.0 ns | 2.36x faster |
+| decode | 100 | 0.175 ms | 0.126 ms | 1.39x slower |
+| decode | 1000 | 2.513 ms | 1.249 ms | 2.01x slower |
+| decode | 56403 | 527.3 ms | 127.2 ms | 4.15x slower |
 
-Correctness parity: repair symbols are **byte-identical** at identical
-ESIs for K = 100, 1000, and 56403, and each library decodes the other's
-repair packets to the exact source block. This upgrades the frozen-oracle
-guarantee from "independent implementation of the same RFC text" to
-agreement with a second, independent, production implementation.
+Movement since the previous record (taken after `gfm`'s second scheduling
+round): prepare at max `K` 12x → 3.5x, decode at max `K` 11x → 4.2x,
+`K = 1000` decode 3.1x → 2.0x, small-`K` prepare 1.9x → 1.3x. Repair bytes
+are untouched by this session's optimizations (frozen fingerprints green),
+so the byte-identity and cross-decode results from the previous record
+carry over: at this pin, repair symbols were verified **byte-identical**
+at identical ESIs for `K` = 100, 1000, and 56403, and each library decoded
+the other's repair packets to the exact source block — the frozen-oracle
+guarantee upgraded to agreement with a second, independent, production
+implementation.
 
-The remaining prepare/decode gap is in `gfm`'s dense phase and scheduling
-overheads (their `pi_solver` runs packed-word binary elimination; `gfm`'s
-`Ple` carries byte matrices with 32-byte pitch to keep payload operations
-SIMD-shaped). Closing it is upstream `gfm` work with its own measured
-change; repair generation — the steady-state packet path — already leads.
-
-After `gfm`'s second scheduling round (coefficient-free binary rows,
-edge cache, folded weights, batched deferred release — see `gfm`'s
-`BENCHMARKS.md`), the gap at max K narrowed from 18x to ~12x and repair
-generation leads at every size. The remaining prepare/decode cost is
-`gfm`'s u32-per-column GF(2) row representation versus the reference's
-packed 64-column words.
-
-**This comparison table predates `gfm` scheduling rounds three through
-five**, which cut consumer prepare at max `K` to ~0.45 s and `K = 1000`
-decode to ~1.9 ms on this host (see `gfm`'s record); re-run the pinned
-harness before quoting ratios from it.
+Where the remaining gap lives: the max-`K` prepare/decode cost is inside
+`gfm`'s solve — sparse-loop merges, deferred release, and the dense phase
+(see `gfm`'s `BENCHMARKS.md`; their `pi_solver` runs packed 64-column-word
+binary elimination against `gfm`'s byte matrices with 32-byte pitch). At
+small `K` the reference's cached encoding plans beat per-symbol tuple
+derivation, and its one-shot decode call has no per-push solve-attempt
+policy. Steady-state repair generation at max `K` leads 2.4x.

@@ -43,6 +43,18 @@ releases follow [Semantic Versioning](https://semver.org/).
   under the frozen fingerprints; encoder preparation improves ~4% at the
   largest block size and decoder construction ~9%, with small blocks
   gaining more.
+- Object construction hoists sub-block offset sums out of the
+  per-symbol loops, drops the gather/scatter scratch hop for
+  single-sub-block (`N = 1`) geometries, and reassembles contiguous
+  blocks with one clipped copy each. Encode-side setup improves ~5%
+  contiguous and ~28% sub-blocked; reassembly ~14% contiguous. A
+  whole-block `memcpy` variant measured +19% and was rejected.
+- Decoder completion copies received source symbols from the ingest
+  slab instead of regenerating them from the intermediates (their
+  accepted bytes equal their regeneration in the solved consistent
+  system), skipping the tuple derivation and support XOR chain for
+  ~95% of symbols at low loss. Decode improves ~2–5% at
+  `K >= 100`, flat at tiny `K`.
 - The decoder's duplicate detection replaces its sorted `(ESI, slot)`
   vector — whose insertions shifted memory on every out-of-order
   arrival — with an insert-only open-addressed ESI→slot index sized to
