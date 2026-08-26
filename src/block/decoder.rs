@@ -319,16 +319,22 @@ impl SourceBlockDecoder {
         }
         // Full rank: regenerate every source symbol from the intermediates.
         // Received source symbols were equations of the solved system, so
-        // regeneration reproduces them exactly.
+        // regeneration reproduces them exactly — and their accepted bytes
+        // can be copied from the slab instead of re-XORing the support.
         self.decoded.clear();
         self.decoded.resize(self.k as usize * self.symbol_size, 0);
         let mut scratch = [0u32; 33];
         for esi in 0..self.k {
+            let start = esi as usize * self.symbol_size;
+            let row = &mut self.decoded[start..start + self.symbol_size];
+            if let Some(slot) = self.index.find(esi) {
+                let src = slot as usize * self.symbol_size;
+                row.copy_from_slice(&self.slab[src..src + self.symbol_size]);
+                continue;
+            }
             let t = tuple(&self.params, esi);
             let support = enc_support(&self.params, &t, &mut scratch);
             let (&first, rest) = support.split_first().expect("Enc support is non-empty");
-            let start = esi as usize * self.symbol_size;
-            let row = &mut self.decoded[start..start + self.symbol_size];
             row.copy_from_slice(self.values.row(first as usize));
             for &index in rest {
                 ops::add_assign::<Gf8D>(row, self.values.row(index as usize));
