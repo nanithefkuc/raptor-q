@@ -2,7 +2,11 @@
 //! by `K`. Records land in `BENCHMARKS.md`.
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use raptor_q::{EncodingSymbolId, SourceBlockDecoder, SourceBlockEncoder};
+use raptor_q::{
+    EncodingSymbolId, Geometry, ObjectDecoder, ObjectEncoder, Oti, SourceBlockDecoder,
+    SourceBlockEncoder, SourceBlockNumber,
+};
+use std::hint::black_box;
 
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut st = seed | 1;
@@ -58,7 +62,7 @@ fn repair(c: &mut Criterion) {
 
 fn decode(c: &mut Criterion) {
     let mut group = c.benchmark_group("decode");
-    for &k in &[10u32, 100, 1000] {
+    for &k in &[10u32, 100, 1000, 56_403] {
         let t = 64usize;
         let source = noise(k as usize * t, 0x5EED ^ u64::from(k));
         let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
@@ -127,5 +131,58 @@ fn ingest(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, prepare, repair, decode, ingest);
+criterion_group!(benches, prepare, repair, decode, ingest, object);
 criterion_main!(benches);
+
+/// Object-layer benches: encode-side setup for one max-`K` block
+/// (contiguous `N = 1` versus sub-blocked `N = 16`) and reassembly of a
+/// small completed object (decoder built in excluded setup). Isolates the
+/// object copy paths from block coding.
+fn object(c: &mut Criterion) {
+    let mut group = c.benchmark_group("object");
+
+    // Encode setup: F = 56250*T, single block, T = 64.
+    let t = 64usize;
+    let f = 56_250 * t;
+    let source = noise(f, 0x0B1ECC);
+    for n in [1u16, 16] {
+        let geometry = Geometry::new(Oti::new(f as u64, t as u16, 1, n, 1).unwrap()).unwrap();
+        group.bench_with_input(BenchmarkId::new("encode_setup", n), &source, |b, src| {
+            b.iter(|| {
+                let encoder = ObjectEncoder::new(geometry.clone(), src).unwrap();
+                black_box(&encoder);
+            });
+        });
+    }
+
+    // Reassembly: F = 98*T2, single block, T2 = 1024; the decoder is
+    // completed from systematic symbols in setup, the output buffer
+    // preallocated there too, so only the scatter is timed.
+    let t2 = 1024usize;
+    let f2 = 98 * t2;
+    let source2 = noise(f2, 0x0B1ECC);
+    let sbn0 = SourceBlockNumber::new(0);
+    for n in [1u16, 16] {
+        let geometry = Geometry::new(Oti::new(f2 as u64, t2 as u16, 1, n, 1).unwrap()).unwrap();
+        group.bench_with_input(BenchmarkId::new("reassembly", n), &source2, |b, src| {
+            b.iter_batched(
+                || {
+                    let mut decoder = ObjectDecoder::new(geometry.clone()).unwrap();
+                    for v in 0..98u32 {
+                        decoder
+                            .push(sbn0, esi(v), &src[v as usize * t2..][..t2])
+                            .unwrap();
+                    }
+                    assert!(decoder.is_complete());
+                    (decoder, vec![0u8; f2])
+                },
+                |(decoder, mut out)| {
+                    decoder.write_object_into(&mut out).unwrap();
+                    black_box(&out);
+                },
+                criterion::BatchSize::LargeInput,
+            );
+        });
+    }
+    group.finish();
+}

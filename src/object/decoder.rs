@@ -114,6 +114,35 @@ impl ObjectDecoder {
             return Ok(());
         }
         let t = usize::from(self.geometry.oti().symbol_size());
+        // With one sub-block every block is contiguous in the object:
+        // one clipped copy per block replaces the per-symbol scatter.
+        if self.geometry.oti().sub_blocks() == 1 {
+            for sbn in 0..self.geometry.oti().source_blocks() {
+                let block = &self.blocks[usize::from(sbn)];
+                let Some(source) = block.source_block() else {
+                    return Err(ObjectDecodeError::Decode(DecodeError::WrongSymbolSize {
+                        expected: t,
+                        got: 0, // block not yet recovered
+                    }));
+                };
+                let base = self.geometry.source_block_offset(sbn) as usize;
+                let take = source.len().min(out.len().saturating_sub(base));
+                out[base..base + take].copy_from_slice(&source[..take]);
+            }
+            return Ok(());
+        }
+        // Cumulative sub-symbol offsets, hoisted out of the per-symbol
+        // scatter (`scatter_to_object` previously re-summed them per
+        // sub-block: O(N^2) per symbol).
+        let sub_offsets: Vec<usize> = {
+            let mut offsets = Vec::with_capacity(usize::from(self.geometry.oti().sub_blocks()));
+            let mut acc = 0;
+            for &size in self.geometry.sub_symbol_sizes() {
+                offsets.push(acc);
+                acc += size as usize;
+            }
+            offsets
+        };
         let mut symbol = vec![0u8; t];
         for sbn in 0..self.geometry.oti().source_blocks() {
             let block = &self.blocks[usize::from(sbn)];
@@ -126,7 +155,7 @@ impl ObjectDecoder {
             let k = block.source_symbols() as usize;
             for m in 0..k {
                 symbol.copy_from_slice(&source[m * t..(m + 1) * t]);
-                scatter_to_object(&self.geometry, out, sbn, m, &symbol);
+                scatter_to_object(&self.geometry, out, sbn, m, &sub_offsets, &symbol);
             }
         }
         Ok(())
@@ -134,15 +163,23 @@ impl ObjectDecoder {
 }
 
 /// Scatters symbol `m` of block `sbn` into the object buffer at its
-/// sub-block offsets, clipped to the transfer length.
-fn scatter_to_object(geometry: &Geometry, out: &mut [u8], sbn: u8, m: usize, symbol: &[u8]) {
+/// sub-block offsets, clipped to the transfer length. `sub_offsets[n]`
+/// is the byte offset of sub-block `n`'s sub-symbols within a block.
+fn scatter_to_object(
+    geometry: &Geometry,
+    out: &mut [u8],
+    sbn: u8,
+    m: usize,
+    sub_offsets: &[usize],
+    symbol: &[u8],
+) {
     let k = geometry.source_block_symbols(sbn) as usize;
     let base = geometry.source_block_offset(sbn) as usize;
     let mut read = 0;
     let sub_sizes = geometry.sub_symbol_sizes();
     for (n, &size) in sub_sizes.iter().enumerate() {
         let size = size as usize;
-        let sub_start: usize = sub_sizes[..n].iter().map(|&s| s as usize).sum::<usize>() * k;
+        let sub_start = sub_offsets[n] * k;
         let dst = base + sub_start + m * size;
         if dst >= out.len() {
             break;

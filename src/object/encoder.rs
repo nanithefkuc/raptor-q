@@ -51,13 +51,42 @@ impl ObjectEncoder {
             });
         }
         let mut blocks = Vec::with_capacity(z);
-        let mut scratch = vec![0u8; t];
+        // Cumulative sub-symbol offsets, hoisted out of the per-symbol
+        // loops (`geometry_from_object` previously re-summed them per
+        // sub-block: O(N^2) per symbol).
+        let sub_offsets: Vec<usize> = {
+            let mut offsets = Vec::with_capacity(usize::from(oti.sub_blocks()));
+            let mut acc = 0;
+            for &size in geometry.sub_symbol_sizes() {
+                offsets.push(acc);
+                acc += size as usize;
+            }
+            offsets
+        };
+        // With one sub-block every symbol is contiguous inside the
+        // object, so each symbol copies straight into its slab slot —
+        // no gather scratch and no second hop. (One whole-block memcpy
+        // measured slower than per-symbol copies here: fresh-page
+        // faults interleave badly with the large-copy path.)
+        let contiguous = oti.sub_blocks() == 1;
+        let mut scratch = if contiguous { Vec::new() } else { vec![0u8; t] };
         for sbn in 0..u8::try_from(z).expect("Z fits u8 by OTI validation") {
             let k = geometry.source_block_symbols(sbn) as usize;
             let mut slab = vec![0u8; k * t];
-            for m in 0..k {
-                geometry_from_object(&geometry, object, sbn, m, &mut scratch);
-                geometry.scatter_symbol(&mut slab, m as u32, &scratch);
+            if contiguous {
+                let base = geometry.source_block_offset(sbn) as usize;
+                for m in 0..k {
+                    let src = base + m * t;
+                    let take = t.min(object.len().saturating_sub(src));
+                    if take > 0 {
+                        slab[m * t..m * t + take].copy_from_slice(&object[src..src + take]);
+                    }
+                }
+            } else {
+                for m in 0..k {
+                    geometry_from_object(&geometry, object, sbn, m, &sub_offsets, &mut scratch);
+                    geometry.scatter_symbol(&mut slab, m as u32, &scratch);
+                }
             }
             let encoder = SourceBlockEncoder::new(k as u32, t, &slab)
                 .map_err(ObjectEncodeError::Parameter)?;
@@ -102,19 +131,27 @@ impl ObjectEncoder {
 }
 
 /// Gathers symbol `m` of block `sbn` straight from the object bytes,
-/// zero-filling the coding tail of the final symbol.
-fn geometry_from_object(geometry: &Geometry, object: &[u8], sbn: u8, m: usize, symbol: &mut [u8]) {
+/// zero-filling the coding tail of the final symbol. `sub_offsets[n]` is
+/// the byte offset of sub-block `n`'s sub-symbols within a block (the
+/// same for every block and symbol).
+fn geometry_from_object(
+    geometry: &Geometry,
+    object: &[u8],
+    sbn: u8,
+    m: usize,
+    sub_offsets: &[usize],
+    symbol: &mut [u8],
+) {
     let oti = geometry.oti();
-    let t = usize::from(oti.symbol_size());
     let k = geometry.source_block_symbols(sbn) as usize;
     let base = geometry.source_block_offset(sbn) as usize;
     let mut written = 0;
     let sub_sizes = geometry.sub_symbol_sizes();
     for (n, &size) in sub_sizes.iter().enumerate() {
         let size = size as usize;
-        // Sub-block n starts at base + (sum of earlier sub-block sizes)*K
+        // Sub-block n starts at base + (offset of earlier sub-blocks)*K
         // and its m-th sub-symbol is at + m*size.
-        let sub_start: usize = sub_sizes[..n].iter().map(|&s| s as usize).sum::<usize>() * k;
+        let sub_start = sub_offsets[n] * k;
         let src = base + sub_start + m * size;
         // Read what the object holds; the final symbol's tail stays zero.
         let take = size.min(object.len().saturating_sub(src));
@@ -123,7 +160,7 @@ fn geometry_from_object(geometry: &Geometry, object: &[u8], sbn: u8, m: usize, s
         }
         written += size;
     }
-    debug_assert_eq!(written, t);
+    debug_assert_eq!(written, usize::from(oti.symbol_size()));
 }
 
 /// An object-level construction or encode failure.
