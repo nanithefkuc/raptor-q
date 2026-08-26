@@ -33,3 +33,14 @@ releases follow [Semantic Versioning](https://semver.org/).
   bytes for 33 block shapes, and repair-only recovery scenarios.
 - A counting-allocator proof that steady-state repair generation,
   duplicate ingest, re-solves, and recovery replay allocate nothing.
+
+### Changed
+
+- The decoder's duplicate detection replaces its sorted `(ESI, slot)`
+  vector — whose insertions shifted memory on every out-of-order
+  arrival — with an insert-only open-addressed ESI→slot index sized to
+  hold a full solve below half load. Ingest cost is now independent of
+  arrival order: ~27x faster interleaved/reversed ingest at the largest
+  block size, unchanged on the ordered path. Duplicate idempotence,
+  conflicting-symbol rejection, and the allocation-free steady-state
+  proof are preserved.

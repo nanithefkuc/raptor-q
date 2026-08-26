@@ -26,6 +26,98 @@ use crate::tuple::{enc_support, tuple};
 use fgf::Gf8D;
 use fgf::ops;
 
+/// Insert-only open-addressed map from accepted ESIs to their slab
+/// slots. Each occupied cell packs `(esi << 32) | slot`; probing is
+/// linear over a power-of-two table seeded by a multiplicative hash.
+///
+/// This replaces an earlier sorted-vector index whose `insert` shifted
+/// every later element — O(n²) memmove under out-of-order arrival,
+/// measured at ~130 ms extra across a max-`K` ingest. The table is
+/// sized so every slot the solve can ever need (`L`) fits below half
+/// load, keeping steady-state ingest allocation-free; growth past that
+/// rehashes, which is ordinary capacity growth, not steady state.
+#[derive(Debug)]
+struct EsiIndex {
+    /// Packed cells; [`EsiIndex::EMPTY`] marks vacancy.
+    slots: Vec<u64>,
+    /// `slots.len() - 1`; turns probes into wraps.
+    mask: u64,
+    /// Accepted symbol count and the next slot to hand out.
+    count: usize,
+}
+
+impl EsiIndex {
+    /// The vacant-cell sentinel; no packed entry can collide with it
+    /// because ESIs are 24 bits and slots fit well below 32.
+    const EMPTY: u64 = u64::MAX;
+
+    /// An empty table able to hold `expected` entries without growing.
+    fn with_capacity(expected: usize) -> Self {
+        let len = expected.next_power_of_two().max(64);
+        Self {
+            slots: vec![Self::EMPTY; len],
+            mask: (len - 1) as u64,
+            count: 0,
+        }
+    }
+
+    /// The probe start for `esi`: the golden-ratio multiplier spreads
+    /// sequential repair traffic across the table's high bits.
+    #[inline]
+    fn cell(esi: u32) -> u64 {
+        (u64::from(esi).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 32
+    }
+
+    /// The slot holding `esi`, if accepted before.
+    fn find(&self, esi: u32) -> Option<u32> {
+        let mut i = Self::cell(esi) & self.mask;
+        loop {
+            let packed = self.slots[i as usize];
+            if packed == Self::EMPTY {
+                return None;
+            }
+            if (packed >> 32) as u32 == esi {
+                return Some(packed as u32);
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+
+    /// Records `esi` under the next slot. The caller must have missed on
+    /// [`Self::find`] first; doubles the table at half load.
+    fn insert(&mut self, esi: u32) -> u32 {
+        if self.count * 2 >= self.slots.len() {
+            self.grow();
+        }
+        let slot = self.count as u32;
+        let mut i = Self::cell(esi) & self.mask;
+        while self.slots[i as usize] != Self::EMPTY {
+            i = (i + 1) & self.mask;
+        }
+        self.slots[i as usize] = (u64::from(esi) << 32) | u64::from(slot);
+        self.count += 1;
+        slot
+    }
+
+    /// Redistributes every entry into a doubled table. No deletions
+    /// exist, so linear probing needs no tombstones.
+    fn grow(&mut self) {
+        let old = core::mem::take(&mut self.slots);
+        let len = old.len() * 2;
+        self.slots = vec![Self::EMPTY; len];
+        self.mask = (len - 1) as u64;
+        for packed in old {
+            if packed != Self::EMPTY {
+                let mut i = Self::cell((packed >> 32) as u32) & self.mask;
+                while self.slots[i as usize] != Self::EMPTY {
+                    i = (i + 1) & self.mask;
+                }
+                self.slots[i as usize] = packed;
+            }
+        }
+    }
+}
+
 /// The state of a decoding attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeStatus {
@@ -47,8 +139,8 @@ pub struct SourceBlockDecoder {
     k: u32,
     params: Parameters,
     symbol_size: usize,
-    /// Sorted `(esi, slot)` pairs; `slot` indexes `slab` by rows of `T`.
-    entries: Vec<(u32, u32)>,
+    /// Accepted-ESI → slab-slot index (see [`EsiIndex`]).
+    index: EsiIndex,
     /// Flat accepted-symbol storage, one `T`-byte row per slot.
     slab: Vec<u8>,
     hybrid: Hybrid<Gf8D>,
@@ -96,7 +188,8 @@ impl SourceBlockDecoder {
             k,
             params,
             symbol_size,
-            entries: Vec::with_capacity(rows_needed),
+            // Room for every slot the solve can ever need, at half load.
+            index: EsiIndex::with_capacity(rows_needed * 2),
             slab: Vec::with_capacity(rows_needed.saturating_mul(sym_len)),
             hybrid,
             values,
@@ -117,7 +210,7 @@ impl SourceBlockDecoder {
     /// Distinct ESIs accepted so far.
     #[must_use]
     pub fn received(&self) -> usize {
-        self.entries.len()
+        self.index.count
     }
 
     /// Whether all `K` source symbols are recovered.
@@ -157,18 +250,14 @@ impl SourceBlockDecoder {
             });
         }
         let value = esi.get();
-        let at = self.entries.partition_point(|&(esi, _)| esi < value);
-        if let Some(&(seen_esi, slot)) = self.entries.get(at)
-            && seen_esi == value
-        {
+        if let Some(slot) = self.index.find(value) {
             let start = slot as usize * self.symbol_size;
             if &self.slab[start..start + self.symbol_size] == symbol {
                 return Ok(self.status());
             }
             return Err(DecodeError::ConflictingSymbol { esi: value });
         }
-        let slot = self.entries.len() as u32;
-        self.entries.insert(at, (value, slot));
+        let slot = self.index.insert(value);
         self.slab.extend_from_slice(symbol);
         let start = slot as usize * self.symbol_size;
         let isi = esi.to_internal(self.k, self.params.k_prime).get();
@@ -182,7 +271,7 @@ impl SourceBlockDecoder {
         if self.complete {
             return Ok(DecodeStatus::Complete);
         }
-        if self.entries.len() >= self.k as usize {
+        if self.index.count >= self.k as usize {
             self.attempt_solve()
         } else {
             Ok(self.status())
@@ -208,7 +297,7 @@ impl SourceBlockDecoder {
             DecodeStatus::Complete
         } else {
             DecodeStatus::NeedMoreSymbols {
-                received: self.entries.len(),
+                received: self.index.count,
                 rank: self.rank,
             }
         }
@@ -224,7 +313,7 @@ impl SourceBlockDecoder {
         }
         if self.rank != Some(self.params.l as usize) {
             return Ok(DecodeStatus::NeedMoreSymbols {
-                received: self.entries.len(),
+                received: self.index.count,
                 rank: self.rank,
             });
         }

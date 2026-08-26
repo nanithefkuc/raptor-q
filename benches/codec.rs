@@ -87,5 +87,45 @@ fn decode(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, prepare, repair, decode);
+/// Ingest-only pushes of `K - 1` distinct symbols (no solve can trigger
+/// below `K`) under three arrival orders. This isolates the duplicate-
+/// detection structure from solve cost; out-of-order arrival is the shape
+/// where an ordered index pays for its insertions.
+fn ingest(c: &mut Criterion) {
+    /// One arrival order: a display name and an arrival-position to-ESI
+    /// map over `kept` symbols.
+    type Order = (&'static str, fn(usize, usize) -> usize);
+    let mut group = c.benchmark_group("ingest");
+    let orders: [Order; 3] = [
+        ("in_order", |v, _| v),
+        ("interleaved", |v, kept| {
+            if v % 2 == 0 { kept - v / 2 - 1 } else { v / 2 }
+        }),
+        ("reversed", |v, kept| kept - v - 1),
+    ];
+    for &k in &[1000u32, 56_403] {
+        let t = 64usize;
+        let source = noise(k as usize * t, 0xD00D ^ u64::from(k));
+        let kept = k as usize - 1;
+        for (name, order) in orders {
+            group.throughput(criterion::Throughput::Bytes(kept as u64 * t as u64));
+            group.bench_with_input(BenchmarkId::new(name, k), &source, |b, src| {
+                b.iter_batched(
+                    || SourceBlockDecoder::new(k, t).unwrap(),
+                    |mut decoder| {
+                        for v in 0..kept {
+                            let w = order(v, kept);
+                            decoder.push(esi(w as u32), &src[w * t..][..t]).unwrap();
+                        }
+                        assert_eq!(decoder.received(), kept);
+                    },
+                    criterion::BatchSize::LargeInput,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, prepare, repair, decode, ingest);
 criterion_main!(benches);

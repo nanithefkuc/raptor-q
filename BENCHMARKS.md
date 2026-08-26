@@ -39,6 +39,41 @@ features (runtime-dispatched `fgf` backend).
 - The decoder re-solves the full system once per newly-sufficient push;
   completions at realistic overhead cost one to three solves.
 
+## Decoder duplicate detection: open-addressed index
+
+The decoder indexed accepted ESIs in a sorted `Vec<(u32, u32)>`;
+`partition_point` + `insert` made every out-of-order arrival shift half the
+vector on average — O(n²) memmove over a full ingest. Replaced by an
+insert-only open-addressed table (packed `esi << 32 | slot`, linear probing,
+golden-ratio spread), sized so all `L` slots fit below half load without
+growth; duplicate idempotence, conflicting-duplicate rejection, and the
+zero-alloc steady-state contract are unchanged (`tests/zero_alloc.rs` passes).
+
+New `ingest` group in `benches/codec.rs`: pushes of `K - 1` distinct symbols
+(no solve can trigger below `K`), construction excluded via `iter_batched`,
+three arrival orders. Measured as three paired old/new runs pinned to one CPU
+(`--quick`, criterion baselines); pair members are adjacent in time. Host
+load drifted up to ±15% across the session (controls moved with it in both
+directions), so deltas are taken within pairs; one window doubled *both*
+builds' `in_order/56403` alike and is excluded as environment.
+
+Worst-case medians per side, pair 1 (Core Ultra 7 258V):
+
+| Case | sorted vec | open index | change |
+| --- | ---: | ---: | ---: |
+| ingest/in_order/1000 | 99.5 µs | 93.7 µs | −5% |
+| ingest/interleaved/1000 | 124.0 µs | 93.7 µs | −24% |
+| ingest/reversed/1000 | 139.8 µs | 93.1 µs | −33% |
+| ingest/in_order/56403 | 5.99 ms | 5.86 ms | −2% |
+| ingest/interleaved/56403 | 75.6 ms | 5.93 ms | −92% |
+| ingest/reversed/56403 | 154.5 ms | 5.81 ms | −96% |
+
+The ordered path keeps its speed (±2% at max `K`); every out-of-order shape
+collapses onto it — arrival order no longer changes ingest cost. End-to-end
+`decode/1000` is unmoved (+0.9%, inside noise): the solve dominates there,
+and the removed penalty only mattered near max `K`. Controls (`prepare`,
+`repair`) sit inside the session's drift band.
+
 ## Comparison against `cberner/raptorq` (reference implementation)
 
 Pinned at `83cf194` (v2.0.1, Apache-2.0); re-measured after `gfm`'s second
@@ -75,3 +110,8 @@ edge cache, folded weights, batched deferred release — see `gfm`'s
 generation leads at every size. The remaining prepare/decode cost is
 `gfm`'s u32-per-column GF(2) row representation versus the reference's
 packed 64-column words.
+
+**This comparison table predates `gfm` scheduling rounds three through
+five**, which cut consumer prepare at max `K` to ~0.45 s and `K = 1000`
+decode to ~1.9 ms on this host (see `gfm`'s record); re-run the pinned
+harness before quoting ratios from it.
