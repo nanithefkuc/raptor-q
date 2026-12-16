@@ -688,3 +688,143 @@ fn block_encoder_reports_its_symbol_count() {
     let encoder = SourceBlockEncoder::new(2, 8, &[0u8; 16]).expect("encoder");
     assert_eq!(encoder.source_symbols(), 2);
 }
+
+#[test]
+fn systematic_fast_path_and_post_completion_transitions_stay_sound() {
+    let (k, t) = (16u32, 8usize);
+    let source = noise(k as usize * t, 0xFA57_0001);
+    let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
+    let mut repair = vec![0u8; t];
+
+    // 1. Out-of-order lossless systematic completion without solver materialization.
+    let mut dec = SourceBlockDecoder::new(k, t).unwrap();
+    for m in (0..k).rev() {
+        let status = dec.push(esi(m), &source[m as usize * t..][..t]).unwrap();
+        if m == 0 {
+            assert_eq!(status, DecodeStatus::Complete);
+        } else {
+            assert!(matches!(status, DecodeStatus::NeedMoreSymbols { .. }));
+        }
+    }
+    assert!(dec.is_complete());
+    assert_eq!(dec.received(), k as usize);
+    assert_eq!(dec.source_block(), Some(source.as_slice()));
+    // Duplicate and conflict on source ESIs after 0%-loss shortcut.
+    assert_eq!(
+        dec.push(esi(3), &source[3 * t..][..t]),
+        Ok(DecodeStatus::Complete)
+    );
+    let mut tampered_src = source[3 * t..][..t].to_vec();
+    tampered_src[0] ^= 0xFF;
+    assert_eq!(
+        dec.push(esi(3), &tampered_src),
+        Err(DecodeError::ConflictingSymbol { esi: 3 })
+    );
+    // try_decode() on 0%-loss shortcut returns Complete directly.
+    assert_eq!(dec.try_decode(), Ok(DecodeStatus::Complete));
+    // Post-completion repair arrival triggers lazy intermediate solve and verifies.
+    encoder.encode_into(esi(k + 5), &mut repair).unwrap();
+    assert_eq!(dec.push(esi(k + 5), &repair), Ok(DecodeStatus::Complete));
+    let mut bad_repair = repair.clone();
+    bad_repair[0] ^= 0x5A;
+    assert_eq!(
+        dec.push(esi(k + 6), &bad_repair),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert!(dec.is_complete());
+    assert_eq!(dec.source_block(), Some(source.as_slice()));
+    assert_eq!(dec.try_decode(), Ok(DecodeStatus::Complete));
+
+    // 2. Repair-only completion followed by late (unseen) source symbol arrival.
+    let mut dec2 = SourceBlockDecoder::new(k, t).unwrap();
+    let mut r = k;
+    while !dec2.is_complete() {
+        encoder.encode_into(esi(r), &mut repair).unwrap();
+        dec2.push(esi(r), &repair).unwrap();
+        r += 1;
+    }
+    let count_before = dec2.received();
+    assert_eq!(dec2.push(esi(0), &source[..t]), Ok(DecodeStatus::Complete));
+    assert_eq!(dec2.received(), count_before);
+    let mut bad_src0 = source[..t].to_vec();
+    bad_src0[0] ^= 0xAA;
+    assert_eq!(
+        dec2.push(esi(0), &bad_src0),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert_eq!(dec2.source_block(), Some(source.as_slice()));
+
+    // 3. Partial sources + try_decode() materializes solver and computes rank,
+    //    then final source symbol completes.
+    let mut dec3 = SourceBlockDecoder::new(k, t).unwrap();
+    for m in 0..k - 1 {
+        dec3.push(esi(m), &source[m as usize * t..][..t]).unwrap();
+    }
+    assert!(matches!(
+        dec3.try_decode().unwrap(),
+        DecodeStatus::NeedMoreSymbols {
+            received: 15,
+            rank: Some(_)
+        }
+    ));
+    assert_eq!(
+        dec3.push(esi(k - 1), &source[(k - 1) as usize * t..][..t]),
+        Ok(DecodeStatus::Complete)
+    );
+    assert_eq!(dec3.source_block(), Some(source.as_slice()));
+
+    // 4. Once a repair symbol has entered, arriving source symbols must not
+    //    bypass the solver: here 15 sources + 1 corrupted independent repair
+    //    reach full rank on symbol 16 (poisoned solution), so the 16th true
+    //    source symbol immediately contradicts the solved block instead of
+    //    taking a 0%-loss shortcut.
+    let mut dec4 = SourceBlockDecoder::new(k, t).unwrap();
+    for m in 0..k - 2 {
+        dec4.push(esi(m), &source[m as usize * t..][..t]).unwrap();
+    }
+    encoder.encode_into(esi(k), &mut repair).unwrap();
+    repair[0] ^= 0xFF;
+    dec4.push(esi(k), &repair).unwrap();
+    dec4.push(esi(k - 2), &source[(k - 2) as usize * t..][..t])
+        .unwrap();
+    assert_eq!(
+        dec4.push(esi(k - 1), &source[(k - 1) as usize * t..][..t]),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert_ne!(dec4.source_block(), Some(source.as_slice()));
+}
+
+#[test]
+fn multiblock_object_encoder_reuses_solver_across_same_and_different_k_prime() {
+    use raptor_q::{Geometry, ObjectEncoder, Oti, SourceBlockNumber};
+
+    // Case A: Kt = 63, Z = 4 => KL = 16 (K'=16) for blocks 0..3 and KS = 15 (K'=16)
+    // for block 3: exercises shared-K' dirty_up_to zeroing!
+    // Case B: Kt = 41, Z = 4 => KL = 11 (K'=12) for block 0 and KS = 10 (K'=10)
+    // for blocks 1..4: exercises both solver slots!
+    for &(f, t, z) in &[(63 * 16u64, 16u16, 4u8), (41 * 16u64, 16u16, 4u8)] {
+        let object = noise(f as usize, 0x5017 ^ f);
+        let geo = Geometry::new(Oti::new(f, t, z, 1, 1).unwrap()).unwrap();
+        let mut obj_enc = ObjectEncoder::new(geo.clone(), &object).unwrap();
+        let mut obj_out = vec![0u8; usize::from(t)];
+        let mut blk_out = vec![0u8; usize::from(t)];
+
+        for sbn in 0..z {
+            let k = geo.source_block_symbols(sbn);
+            let off = geo.source_block_offset(sbn) as usize;
+            let mut solo = SourceBlockEncoder::new(
+                k,
+                usize::from(t),
+                &object[off..off + k as usize * usize::from(t)],
+            )
+            .unwrap();
+            for repair_esi in k..k + 5 {
+                obj_enc
+                    .encode_into(SourceBlockNumber::new(sbn), esi(repair_esi), &mut obj_out)
+                    .unwrap();
+                solo.encode_into(esi(repair_esi), &mut blk_out).unwrap();
+                assert_eq!(obj_out, blk_out, "f={f} z={z} sbn={sbn} esi={repair_esi}");
+            }
+        }
+    }
+}

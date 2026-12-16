@@ -29,7 +29,7 @@ use crate::constraints;
 use crate::error::{DecodeError, ParameterError};
 use crate::id::EncodingSymbolId;
 use crate::parameters::Parameters;
-use crate::tuple::{enc_support, tuple};
+use crate::tuple::{enc_support_unsorted, tuple};
 
 /// Insert-only open-addressed map from accepted ESIs to their slab
 /// slots. Each occupied cell packs `(esi << 32) | slot`; probing is
@@ -136,30 +136,56 @@ pub enum DecodeStatus {
     Complete,
 }
 
+/// Lazily allocated inactivation-solver state, created only once a repair
+/// symbol arrives or an incomplete [`SourceBlockDecoder::try_decode`] runs.
+///
+/// Systematic source symbols (`esi < K`) live directly in
+/// [`SourceBlockDecoder::decoded`] indexed by `source_seen`, so lossless
+/// blocks never allocate `Hybrid`, `Matrix`, or pre-code equations, and even
+/// lossy blocks keep systematic traffic off the open-addressed repair index.
+#[derive(Debug)]
+struct SolverState {
+    /// Accepted repair-ESI → `repair_slab` slot index (only `esi >= K`).
+    repair_index: EsiIndex,
+    /// Flat accepted repair-symbol storage, one `T`-byte row per slot.
+    repair_slab: Vec<u8>,
+    hybrid: Hybrid<RfcField>,
+    values: Matrix<RfcField>,
+    /// Whether `values` currently holds the solved `L` intermediate symbols.
+    values_solved: bool,
+    determined: Vec<bool>,
+    /// Preallocated symbol buffer for zero-alloc post-completion verification.
+    verify_buf: Vec<u8>,
+}
+
 /// A decoder for one source block of `K` symbols of `T` octets.
 #[derive(Debug)]
 pub struct SourceBlockDecoder {
     k: u32,
     params: Parameters,
     symbol_size: usize,
-    /// Accepted-ESI → slab-slot index (see [`EsiIndex`]).
-    index: EsiIndex,
-    /// Flat accepted-symbol storage, one `T`-byte row per slot.
-    slab: Vec<u8>,
-    hybrid: Hybrid<RfcField>,
-    values: Matrix<RfcField>,
-    determined: Vec<bool>,
-    scratch: [u32; 33],
-    /// Preallocated symbol buffer for zero-alloc post-completion verification.
-    verify_buf: Vec<u8>,
-    rank: Option<usize>,
+    /// Direct `K*T` source-block buffer: systematic symbols (`esi < K`) land
+    /// straight in place, and missing source symbols are regenerated here on
+    /// full-rank completion.
     decoded: Vec<u8>,
+    /// Bitset marking which source ESIs `0..K` have been directly accepted.
+    source_seen: Vec<u64>,
+    /// Number of distinct source ESIs `0..K` accepted so far.
+    source_count: u32,
+    scratch: [u32; 33],
+    rank: Option<usize>,
     complete: bool,
+    solver: Option<SolverState>,
 }
 
 impl SourceBlockDecoder {
-    /// Creates a decoder, eagerly streams the pre-code and padding
-    /// constraint rows, and reserves storage for `L` accepted symbols.
+    /// Creates a decoder for `k` symbols of `symbol_size` octets.
+    ///
+    /// Source symbols land directly in the `K*T` output buffer; the `L x L`
+    /// inactivation solver and pre-code equations are constructed lazily only
+    /// if a repair symbol arrives or [`Self::try_decode`] is called before
+    /// completion. All 32-bit/64-bit storage bounds are still validated
+    /// upfront so later solver materialization cannot overflow.
     ///
     /// # Errors
     ///
@@ -175,44 +201,108 @@ impl SourceBlockDecoder {
         let rows_needed = usize::try_from(params.l).map_err(|_| ParameterError::Overflow {
             what: "decoder storage",
         })?;
-        // Validate output matrix and slab sizes BEFORE calling Hybrid::with_initial_inactive
-        // so oversized 32-bit geometries return a typed error instead of panicking.
-        let slab_bytes = rows_needed
+        // Pre-validate slab and dense `Matrix<RfcField>` geometry upfront so
+        // oversized 32-bit geometries return a typed error immediately while
+        // keeping lossless construction free of solver allocations.
+        let _slab_bytes = rows_needed
             .checked_mul(sym_len)
             .ok_or(ParameterError::Overflow {
                 what: "decoder storage",
             })?;
-        let values = Matrix::<RfcField>::zeros(rows_needed, sym_len).map_err(|_| {
-            ParameterError::Overflow {
+        let pitch = sym_len
+            .checked_next_multiple_of(64)
+            .ok_or(ParameterError::Overflow {
                 what: "decoder storage",
-            }
-        })?;
-        let initial: Vec<u32> = (params.w..params.l).collect();
-        let mut hybrid = Hybrid::<RfcField>::with_initial_inactive(rows_needed, sym_len, &initial);
-        let zeros = vec![0u8; sym_len];
-        constraints::push_precode(&params, sym_len, &mut hybrid, &zeros);
-        // Padding symbols: known-zero extended source symbols, one G_ENC
-        // row each with zero right-hand side.
-        let mut scratch = [0u32; 33];
-        for isi in k..params.k_prime {
-            constraints::push_symbol_row(&params, isi, &zeros, &mut hybrid, &mut scratch);
+            })?;
+        let storage_ok = rows_needed
+            .checked_mul(pitch)
+            .and_then(|n| n.checked_add(63))
+            .is_some_and(|n| isize::try_from(n).is_ok());
+        if !storage_ok {
+            return Err(ParameterError::Overflow {
+                what: "decoder storage",
+            });
         }
+        let decoded_bytes = (k as usize) * sym_len;
         Ok(Self {
             k,
             params,
             symbol_size,
-            // Room for every slot the solve can ever need, at half load.
-            index: EsiIndex::with_capacity(rows_needed.saturating_mul(2)),
-            slab: Vec::with_capacity(slab_bytes),
-            hybrid,
-            values,
-            determined: vec![false; rows_needed],
-            scratch,
-            verify_buf: zeros,
+            decoded: vec![0u8; decoded_bytes],
+            source_seen: vec![0u64; (k as usize).div_ceil(64)],
+            source_count: 0,
+            scratch: [0u32; 33],
             rank: None,
-            decoded: Vec::new(),
             complete: false,
+            solver: None,
         })
+    }
+
+    #[inline]
+    fn is_source_seen(&self, esi: u32) -> bool {
+        let word = (esi >> 6) as usize;
+        let bit = esi & 63;
+        ((self.source_seen[word] >> bit) & 1) != 0
+    }
+
+    #[inline]
+    fn mark_source_seen(&mut self, esi: u32) {
+        let word = (esi >> 6) as usize;
+        let bit = esi & 63;
+        self.source_seen[word] |= 1u64 << bit;
+    }
+
+    /// Lazily constructs `Hybrid`, `Matrix`, pre-code, padding, and replays
+    /// every already-accepted source symbol from `self.decoded`.
+    fn ensure_solver(&mut self) -> &mut SolverState {
+        if self.solver.is_none() {
+            let rows_needed = self.params.l as usize;
+            let sym_len = self.symbol_size;
+            let slab_bytes = rows_needed * sym_len;
+            let values = Matrix::<RfcField>::zeros(rows_needed, sym_len)
+                .expect("decoder storage validated in SourceBlockDecoder::new");
+            let initial: Vec<u32> = (self.params.w..self.params.l).collect();
+            let mut hybrid =
+                Hybrid::<RfcField>::with_initial_inactive(rows_needed, sym_len, &initial);
+            let zeros = vec![0u8; sym_len];
+            constraints::push_precode(&self.params, sym_len, &mut hybrid, &zeros);
+            for isi in self.k..self.params.k_prime {
+                constraints::push_symbol_row(
+                    &self.params,
+                    isi,
+                    &zeros,
+                    &mut hybrid,
+                    &mut self.scratch,
+                );
+            }
+            // Stream every source symbol already received in `self.decoded`.
+            for (word_idx, &word) in self.source_seen.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros();
+                    let esi = (word_idx as u32) * 64 + bit;
+                    let start = esi as usize * sym_len;
+                    constraints::push_symbol_row(
+                        &self.params,
+                        esi,
+                        &self.decoded[start..start + sym_len],
+                        &mut hybrid,
+                        &mut self.scratch,
+                    );
+                    bits &= bits - 1;
+                }
+            }
+            self.solver = Some(SolverState {
+                repair_index: EsiIndex::with_capacity(rows_needed.saturating_mul(2)),
+                repair_slab: Vec::with_capacity(slab_bytes),
+                hybrid,
+                values,
+                values_solved: false,
+                determined: vec![false; rows_needed],
+                verify_buf: zeros,
+            });
+        }
+        self.solver.as_mut().expect("solver initialized above")
     }
 
     /// The block's symbol count `K`.
@@ -224,7 +314,11 @@ impl SourceBlockDecoder {
     /// Distinct ESIs accepted into the equation system.
     #[must_use]
     pub fn received(&self) -> usize {
-        self.index.count
+        self.source_count as usize
+            + self
+                .solver
+                .as_ref()
+                .map_or(0, |solver| solver.repair_index.count)
     }
 
     /// Whether all `K` source symbols are recovered.
@@ -245,11 +339,13 @@ impl SourceBlockDecoder {
 
     /// Accepts one encoding symbol. Identical duplicates are idempotent;
     /// conflicting duplicates are rejected. Once `received >= K`, each new
-    /// distinct symbol triggers a solve attempt until full rank is reached.
+    /// distinct symbol triggers a solve attempt until full rank is reached
+    /// (or completes immediately without solving when all `K` systematic
+    /// source symbols arrive with no loss).
     ///
     /// Once [`DecodeStatus::Complete`], any newly arriving ESI is verified
-    /// directly against the solved intermediate symbols in `O(deg)` time with
-    /// zero allocations and without growing decoder memory: consistent symbols
+    /// directly against the recovered block (`esi < K`) or solved intermediate
+    /// symbols (`esi >= K`) without growing decoder memory: consistent symbols
     /// return `Ok(DecodeStatus::Complete)`, while any contradicting symbol is
     /// rejected atomically with [`DecodeError::InconsistentSymbols`] without
     /// discarding the already-recovered block.
@@ -261,7 +357,7 @@ impl SourceBlockDecoder {
     ///
     /// # Panics
     ///
-    /// Never: `enc_support` is non-empty for every valid `RaptorQ` tuple.
+    /// Never: `enc_support_unsorted` is non-empty for every valid `RaptorQ` tuple.
     pub fn push(
         &mut self,
         esi: EncodingSymbolId,
@@ -274,40 +370,127 @@ impl SourceBlockDecoder {
             });
         }
         let value = esi.get();
-        if let Some(slot) = self.index.find(value) {
-            let start = slot as usize * self.symbol_size;
-            if &self.slab[start..start + self.symbol_size] == symbol {
+        if value < self.k {
+            return self.push_source(value, symbol);
+        }
+        self.push_repair(esi, symbol)
+    }
+
+    fn push_source(&mut self, value: u32, symbol: &[u8]) -> Result<DecodeStatus, DecodeError> {
+        let start = value as usize * self.symbol_size;
+        if self.is_source_seen(value) {
+            if &self.decoded[start..start + self.symbol_size] == symbol {
                 return Ok(self.status());
             }
             return Err(DecodeError::ConflictingSymbol { esi: value });
         }
         if self.complete {
-            let isi = esi.to_internal(self.k, self.params.k_prime).get();
-            let t = tuple(&self.params, isi);
-            let support = enc_support(&self.params, &t, &mut self.scratch);
-            let (&first, rest) = support.split_first().expect("Enc support is non-empty");
-            self.verify_buf
-                .copy_from_slice(self.values.row(first as usize));
-            for &index in rest {
-                ops::add_assign::<RfcField>(&mut self.verify_buf, self.values.row(index as usize));
-            }
-            if self.verify_buf.as_slice() == symbol {
+            // `self.decoded` already holds the unique recovered source symbol.
+            if &self.decoded[start..start + self.symbol_size] == symbol {
                 return Ok(DecodeStatus::Complete);
             }
             return Err(DecodeError::InconsistentSymbols);
         }
-        let slot = self.index.insert(value);
-        self.slab.extend_from_slice(symbol);
-        let start = slot as usize * self.symbol_size;
-        let isi = esi.to_internal(self.k, self.params.k_prime).get();
-        constraints::push_symbol_row(
-            &self.params,
-            isi,
-            &self.slab[start..start + self.symbol_size],
-            &mut self.hybrid,
-            &mut self.scratch,
-        );
-        if self.index.count >= self.k as usize {
+        self.decoded[start..start + self.symbol_size].copy_from_slice(symbol);
+        self.mark_source_seen(value);
+        self.source_count += 1;
+        if let Some(solver) = &mut self.solver {
+            constraints::push_symbol_row(
+                &self.params,
+                value,
+                &self.decoded[start..start + self.symbol_size],
+                &mut solver.hybrid,
+                &mut self.scratch,
+            );
+            if self.source_count as usize + solver.repair_index.count >= self.k as usize {
+                return self.attempt_solve();
+            }
+            return Ok(self.status());
+        }
+        // Lossless systematic fast path: RFC 6330 guarantees the K source
+        // rows plus pre-code and padding form a consistent rank-L system.
+        if self.source_count == self.k {
+            self.rank = Some(self.params.l as usize);
+            self.complete = true;
+            return Ok(DecodeStatus::Complete);
+        }
+        Ok(self.status())
+    }
+
+    fn push_repair(
+        &mut self,
+        esi: EncodingSymbolId,
+        symbol: &[u8],
+    ) -> Result<DecodeStatus, DecodeError> {
+        let value = esi.get();
+        if let Some(solver) = &self.solver
+            && let Some(slot) = solver.repair_index.find(value)
+        {
+            let start = slot as usize * self.symbol_size;
+            if &solver.repair_slab[start..start + self.symbol_size] == symbol {
+                return Ok(self.status());
+            }
+            return Err(DecodeError::ConflictingSymbol { esi: value });
+        }
+        if self.complete {
+            // If completed via the 0%-loss shortcut, solve intermediates once
+            // from the known source block before verifying post-completion repairs.
+            let needs_solve = self
+                .solver
+                .as_ref()
+                .is_none_or(|solver| !solver.values_solved);
+            if needs_solve {
+                let l = self.params.l as usize;
+                let solver = self.ensure_solver();
+                let rank = solver
+                    .hybrid
+                    .solve_into(&mut solver.values, &mut solver.determined)
+                    .expect("complete source block is guaranteed solvable");
+                debug_assert_eq!(rank, l);
+                solver.values_solved = true;
+            }
+            let isi = esi.to_internal(self.k, self.params.k_prime).get();
+            let t = tuple(&self.params, isi);
+            let support = enc_support_unsorted(&self.params, &t, &mut self.scratch);
+            let (&first, rest) = support.split_first().expect("Enc support is non-empty");
+            let solver = self.solver.as_mut().expect("solver initialized above");
+            solver
+                .verify_buf
+                .copy_from_slice(solver.values.row(first as usize));
+            for &index in rest {
+                ops::add_assign::<RfcField>(
+                    &mut solver.verify_buf,
+                    solver.values.row(index as usize),
+                );
+            }
+            if solver.verify_buf.as_slice() == symbol {
+                return Ok(DecodeStatus::Complete);
+            }
+            return Err(DecodeError::InconsistentSymbols);
+        }
+
+        let params = self.params;
+        let sym_len = self.symbol_size;
+        let k = self.k;
+        let isi = esi.to_internal(k, params.k_prime).get();
+        let source_count = self.source_count as usize;
+        let mut scratch = self.scratch;
+        let total_received = {
+            let solver = self.ensure_solver();
+            let slot = solver.repair_index.insert(value);
+            solver.repair_slab.extend_from_slice(symbol);
+            let start = slot as usize * sym_len;
+            constraints::push_symbol_row(
+                &params,
+                isi,
+                &solver.repair_slab[start..start + sym_len],
+                &mut solver.hybrid,
+                &mut scratch,
+            );
+            source_count + solver.repair_index.count
+        };
+        self.scratch = scratch;
+        if total_received >= k as usize {
             self.attempt_solve()
         } else {
             Ok(self.status())
@@ -322,6 +505,11 @@ impl SourceBlockDecoder {
     /// [`DecodeError::InconsistentSymbols`] if the retained equation system is
     /// algebraically unsatisfiable.
     pub fn try_decode(&mut self) -> Result<DecodeStatus, DecodeError> {
+        if self.complete && self.solver.is_none() {
+            self.rank = Some(self.params.l as usize);
+            return Ok(DecodeStatus::Complete);
+        }
+        self.ensure_solver();
         self.attempt_solve()
     }
 
@@ -332,50 +520,50 @@ impl SourceBlockDecoder {
             DecodeStatus::Complete
         } else {
             DecodeStatus::NeedMoreSymbols {
-                received: self.index.count,
+                received: self.received(),
                 rank: self.rank,
             }
         }
     }
 
     fn attempt_solve(&mut self) -> Result<DecodeStatus, DecodeError> {
-        let Ok(rank) = self
+        let l = self.params.l as usize;
+        let received = self.received();
+        let solver = self.solver.as_mut().expect("attempt_solve requires solver");
+        let Ok(rank) = solver
             .hybrid
-            .solve_into(&mut self.values, &mut self.determined)
+            .solve_into(&mut solver.values, &mut solver.determined)
         else {
             self.complete = false;
             self.rank = None;
-            self.decoded.clear();
+            solver.values_solved = false;
             return Err(DecodeError::InconsistentSymbols);
         };
         self.rank = Some(rank);
-        if self.rank != Some(self.params.l as usize) {
+        if rank != l {
             return Ok(DecodeStatus::NeedMoreSymbols {
-                received: self.index.count,
+                received,
                 rank: self.rank,
             });
         }
-        // Full rank: regenerate every source symbol from the intermediates.
-        // Received source symbols were equations of the solved system, so
-        // regeneration reproduces them exactly — and their accepted bytes
-        // can be copied from the slab instead of re-XORing the support.
-        self.decoded.clear();
-        self.decoded.resize(self.k as usize * self.symbol_size, 0);
+        solver.values_solved = true;
+        // Full rank: regenerate only missing source symbols from intermediates;
+        // already-received source symbols already reside in place in `self.decoded`.
         let mut scratch = [0u32; 33];
-        for esi in 0..self.k {
-            let start = esi as usize * self.symbol_size;
-            let row = &mut self.decoded[start..start + self.symbol_size];
-            if let Some(slot) = self.index.find(esi) {
-                let src = slot as usize * self.symbol_size;
-                row.copy_from_slice(&self.slab[src..src + self.symbol_size]);
+        for m in 0..self.k {
+            let word = (m >> 6) as usize;
+            let bit = m & 63;
+            if ((self.source_seen[word] >> bit) & 1) != 0 {
                 continue;
             }
-            let t = tuple(&self.params, esi);
-            let support = enc_support(&self.params, &t, &mut scratch);
+            let start = m as usize * self.symbol_size;
+            let row = &mut self.decoded[start..start + self.symbol_size];
+            let t = tuple(&self.params, m);
+            let support = enc_support_unsorted(&self.params, &t, &mut scratch);
             let (&first, rest) = support.split_first().expect("Enc support is non-empty");
-            row.copy_from_slice(self.values.row(first as usize));
+            row.copy_from_slice(solver.values.row(first as usize));
             for &index in rest {
-                ops::add_assign::<RfcField>(row, self.values.row(index as usize));
+                ops::add_assign::<RfcField>(row, solver.values.row(index as usize));
             }
         }
         self.complete = true;

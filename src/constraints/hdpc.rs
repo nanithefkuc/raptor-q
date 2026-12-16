@@ -12,6 +12,7 @@
 //! no integer powers.
 
 use alloc::vec;
+#[cfg(feature = "internals")]
 use alloc::vec::Vec;
 
 use fgf::Elem;
@@ -19,9 +20,10 @@ use gfm::hybrid::Hybrid;
 
 use crate::RfcField;
 use crate::parameters::Parameters;
-use crate::rand::rand;
+use crate::rand::{fastmod_u32, rand_raw};
 
 /// Generates the `H` HDPC rows as sorted `(column, coefficient)` lists.
+#[cfg(feature = "internals")]
 #[must_use]
 pub fn rows(params: &Parameters) -> Vec<Vec<(u32, Elem<RfcField>)>> {
     let h = params.h as usize;
@@ -39,16 +41,22 @@ pub fn rows(params: &Parameters) -> Vec<Vec<(u32, Elem<RfcField>)>> {
         row.push((kp_s + i as u32, Elem::ONE));
     }
     let mut col = [Elem::<RfcField>::ZERO; 16];
+    let mut pow = Elem::<RfcField>::ONE;
     for (i, slot) in col.iter_mut().enumerate().take(h) {
-        *slot = alpha.pow(i as u128);
-        rows[i].push((kp_s - 1, *slot));
+        *slot = pow;
+        rows[i].push((kp_s - 1, pow));
+        pow = pow.mul(alpha);
     }
     for j in (0..kp_s - 1).rev() {
         for coefficient in &mut col[..h] {
             *coefficient = coefficient.mul(alpha);
         }
-        let r1 = rand(j + 1, 6, params.h);
-        let r2 = (r1 + rand(j + 1, 7, params.h - 1) + 1) % params.h;
+        let r1 = fastmod_u32(rand_raw(j + 1, 6), params.recip_h, params.h);
+        let r2_off = fastmod_u32(rand_raw(j + 1, 7), params.recip_h_m1, params.h - 1);
+        let mut r2 = r1 + r2_off + 1;
+        if r2 >= params.h {
+            r2 -= params.h;
+        }
         col[r1 as usize] = col[r1 as usize].add(Elem::ONE);
         col[r2 as usize] = col[r2 as usize].add(Elem::ONE);
         for (i, &coefficient) in col[..h].iter().enumerate() {
@@ -73,6 +81,10 @@ pub fn rows(params: &Parameters) -> Vec<Vec<(u32, Elem<RfcField>)>> {
 /// columns substituted out in one pass. The answer is identical to the
 /// eager push (proven by the frozen differentials); the schedule is not
 /// quadratic in `L`.
+///
+/// Builds split column/coefficient flat buffers backwards from the tail so
+/// every row lands in strictly ascending column order with zero reversal,
+/// zero tuple padding, and only two heap allocations.
 pub(crate) fn push_rows(
     params: &Parameters,
     sym_len: usize,
@@ -80,15 +92,59 @@ pub(crate) fn push_rows(
     zeros: &[u8],
 ) {
     debug_assert_eq!(zeros.len(), sym_len);
-    let mut support: Vec<u32> = Vec::new();
-    let mut coeffs: Vec<Elem<RfcField>> = Vec::new();
-    for row in rows(params) {
-        support.clear();
-        coeffs.clear();
-        for (column, coefficient) in row {
-            support.push(column);
-            coeffs.push(coefficient);
+    let h = params.h as usize;
+    let kp_s = params.k_prime + params.s;
+    let cap = kp_s as usize + 1;
+    let alpha = Elem::<RfcField>::GENERATOR;
+
+    let mut cols_buf = vec![0u32; h * cap];
+    let mut coeffs_buf = vec![Elem::<RfcField>::ZERO; h * cap];
+    let mut pos = [cap; 16];
+    let mut col = [Elem::<RfcField>::ZERO; 16];
+
+    let mut pow = Elem::<RfcField>::ONE;
+    for i in 0..h {
+        let base = i * cap;
+        cols_buf[base + cap - 1] = kp_s + i as u32;
+        coeffs_buf[base + cap - 1] = Elem::ONE;
+        cols_buf[base + cap - 2] = kp_s - 1;
+        coeffs_buf[base + cap - 2] = pow;
+        col[i] = pow;
+        pos[i] = cap - 2;
+        pow = pow.mul(alpha);
+    }
+
+    for j in (0..kp_s - 1).rev() {
+        for coefficient in &mut col[..h] {
+            *coefficient = coefficient.mul(alpha);
         }
-        sink.push_deferred_field_row(&support, &coeffs, zeros);
+        let r1 = fastmod_u32(rand_raw(j + 1, 6), params.recip_h, params.h);
+        let r2_off = fastmod_u32(rand_raw(j + 1, 7), params.recip_h_m1, params.h - 1);
+        let mut r2 = r1 + r2_off + 1;
+        if r2 >= params.h {
+            r2 -= params.h;
+        }
+        col[r1 as usize] = col[r1 as usize].add(Elem::ONE);
+        col[r2 as usize] = col[r2 as usize].add(Elem::ONE);
+        for i in 0..h {
+            let coefficient = col[i];
+            if !coefficient.is_zero() {
+                pos[i] -= 1;
+                let idx = i * cap + pos[i];
+                cols_buf[idx] = j;
+                coeffs_buf[idx] = coefficient;
+            }
+        }
+    }
+
+    for (i, &start) in pos.iter().enumerate().take(h) {
+        let base = i * cap;
+        let support = &cols_buf[base + start..base + cap];
+        let coeffs = &coeffs_buf[base + start..base + cap];
+        debug_assert!(
+            support.windows(2).all(|pair| pair[0] < pair[1]),
+            "HDPC support must be strictly ascending"
+        );
+        sink.push_deferred_field_row(support, coeffs, zeros);
     }
 }

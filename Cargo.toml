@@ -66,6 +66,10 @@ name = "zero_alloc"
 name = "codec"
 harness = false
 
+[[bench]]
+name = "competitors"
+harness = false
+
 [profile.bench]
 lto = "thin"
 codegen-units = 1

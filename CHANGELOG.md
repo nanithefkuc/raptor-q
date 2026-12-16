@@ -45,16 +45,21 @@ releases follow [Semantic Versioning](https://semver.org/).
   all unstable exports under `raptor_q::internals`.
 - Upgraded runtime dependencies to published SemVer caret floors
   (`fgf = "4.5.0"`, `gfm = "2.2.3"`) and raised MSRV to Rust 1.93.
-- HDPC row construction emits each row's `(column, coefficient)` pairs in
-  ascending column order via exact-capacity reservation and in-place
-  reversal without sorting.
 - Object construction hoists sub-block offset sums out of per-symbol loops,
-  copies directly into the block slab when `N = 1`, and reassembles
-  contiguous blocks with one clipped copy per block.
-- Decoder completion copies already-received source symbols from the ingest
-  slab rather than regenerating them from intermediates.
-- Decoder duplicate detection uses an insert-only open-addressed ESI→slot
-  index sized below half load for a full solve.
+  partitions contiguous `N = 1` blocks directly into each block's extended
+  buffer without an intermediate slab copy, reuses analyzed
+  `gfm::hybrid::Hybrid` factorizations across blocks sharing `K'` via
+  `replace_rhs` and `resolve_into`, and reassembles contiguous blocks with
+  one clipped copy per block.
+- Added a lossless systematic fast path in `SourceBlockDecoder` that places
+  source symbols directly into the output block and materializes the
+  inactivation solver and repair ESI index lazily only when repairs arrive
+  or `try_decode` runs before completion; lossy completion regenerates only
+  missing source symbols.
+- Precomputed tuple constants and exact Lemire fast-modulo reciprocals on
+  `Parameters`, added an unsorted `Enc` support path for commutative XOR
+  callers with inline sorting for ordered supports, and switched LDPC and
+  HDPC row streaming to single-pass flat buffers without sorting or reversal.
 - Fixed `ObjectEncoder::new` coding-padding contamination when `N > 1` and
   `Kt * T > F`, enforced `N <= T / Al` and (`F > 0` ⇒ `Z <= Kt`) in `Oti` and
   `Geometry`, marked all public error enums `#[non_exhaustive]` with

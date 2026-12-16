@@ -10,8 +10,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::block::SourceBlockEncoder;
+use crate::block::encoder::CachedBlockSolver;
 use crate::error::{EncodeError, ParameterError};
 use crate::id::{EncodingSymbolId, SourceBlockNumber};
+use crate::parameters::Parameters;
 use crate::partition::Geometry;
 
 /// An encoder for a whole transfer-length object.
@@ -19,6 +21,12 @@ use crate::partition::Geometry;
 pub struct ObjectEncoder {
     geometry: Geometry,
     blocks: Vec<SourceBlockEncoder>,
+    /// Shared per-`K'` solver cache for multi-block objects (`Z > 1`): an
+    /// object has at most two distinct block sizes (`KL`, `KS`), so at most
+    /// two distinct `K'` values. Cleared automatically once every block is
+    /// prepared.
+    solvers: [Option<CachedBlockSolver>; 2],
+    prepared_blocks: usize,
 }
 
 impl ObjectEncoder {
@@ -47,30 +55,35 @@ impl ObjectEncoder {
             return Ok(Self {
                 geometry,
                 blocks: Vec::new(),
+                solvers: [None, None],
+                prepared_blocks: 0,
             });
         }
         let mut blocks = Vec::with_capacity(z);
         let contiguous = oti.sub_blocks() == 1;
         for sbn in 0..oti.source_blocks() {
-            let k = geometry.source_block_symbols(sbn) as usize;
-            let slab_len =
-                k.checked_mul(t)
-                    .ok_or(ObjectEncodeError::Parameter(ParameterError::Overflow {
-                        what: "block slab",
-                    }))?;
-            let mut slab = vec![0u8; slab_len];
+            let k_u32 = geometry.source_block_symbols(sbn);
+            let k = k_u32 as usize;
+            let params = Parameters::for_k(k_u32).map_err(ObjectEncodeError::Parameter)?;
+            let extended_len = usize::try_from(params.k_prime)
+                .ok()
+                .and_then(|kp| kp.checked_mul(t))
+                .ok_or(ObjectEncodeError::Parameter(ParameterError::Overflow {
+                    what: "extended source block",
+                }))?;
+            let mut extended = vec![0u8; extended_len];
             let base = usize::try_from(geometry.source_block_offset(sbn)).map_err(|_| {
                 ObjectEncodeError::Parameter(ParameterError::Overflow {
                     what: "source block offset",
                 })
             })?;
             if contiguous {
-                for m in 0..k {
-                    let src = base + m * t;
-                    let take = t.min(object.len().saturating_sub(src));
-                    if take > 0 {
-                        slab[m * t..m * t + take].copy_from_slice(&object[src..src + take]);
-                    }
+                let block_bytes = k.checked_mul(t).ok_or(ObjectEncodeError::Parameter(
+                    ParameterError::Overflow { what: "block slab" },
+                ))?;
+                let take = block_bytes.min(object.len().saturating_sub(base));
+                if take > 0 {
+                    extended[..take].copy_from_slice(&object[base..base + take]);
                 }
             } else {
                 for m in 0..k {
@@ -80,15 +93,20 @@ impl ObjectEncoder {
                         base,
                         k,
                         m,
-                        &mut slab[m * t..(m + 1) * t],
+                        &mut extended[m * t..(m + 1) * t],
                     );
                 }
             }
-            let encoder = SourceBlockEncoder::new(k as u32, t, &slab)
+            let encoder = SourceBlockEncoder::from_extended(k_u32, t, params, extended)
                 .map_err(ObjectEncodeError::Parameter)?;
             blocks.push(encoder);
         }
-        Ok(Self { geometry, blocks })
+        Ok(Self {
+            geometry,
+            blocks,
+            solvers: [None, None],
+            prepared_blocks: 0,
+        })
     }
 
     /// The object geometry.
@@ -105,6 +123,10 @@ impl ObjectEncoder {
     ///   empty (`F == 0`);
     /// * [`ObjectEncodeError::Encode`] on block-level encoding errors (such as
     ///   [`EncodeError::WrongBufferSize`]).
+    ///
+    /// # Panics
+    ///
+    /// Never: solver slots are initialized before mutable access.
     pub fn encode_into(
         &mut self,
         sbn: SourceBlockNumber,
@@ -125,7 +147,46 @@ impl ObjectEncoder {
                 },
             ));
         }
-        self.blocks[usize::from(sbn.get())]
+        let sym_len = usize::from(self.geometry.oti().symbol_size());
+        if out.len() != sym_len {
+            return Err(ObjectEncodeError::Encode(EncodeError::WrongBufferSize {
+                expected: sym_len,
+                got: out.len(),
+            }));
+        }
+        let idx = usize::from(sbn.get());
+        let block_count = self.blocks.len();
+        let block = &mut self.blocks[idx];
+        // For multi-block objects, share the analyzed `Hybrid` factorization
+        // across all blocks with the same `K'` via `replace_rhs` + `resolve_into`.
+        if esi.get() >= block.source_symbols() && !block.is_prepared() && block_count > 1 {
+            let params = block.params();
+            let slot = if self.solvers[0]
+                .as_ref()
+                .is_some_and(|s| s.k_prime() == params.k_prime)
+            {
+                0
+            } else if self.solvers[0].is_none() {
+                self.solvers[0] = Some(CachedBlockSolver::new(params, sym_len));
+                0
+            } else {
+                if self.solvers[1].is_none() {
+                    self.solvers[1] = Some(CachedBlockSolver::new(params, sym_len));
+                }
+                1
+            };
+            let solver = self.solvers[slot]
+                .as_mut()
+                .expect("solver slot initialized above");
+            block
+                .ensure_prepared_with(solver)
+                .map_err(ObjectEncodeError::Encode)?;
+            self.prepared_blocks += 1;
+            if self.prepared_blocks == block_count {
+                self.solvers = [None, None];
+            }
+        }
+        block
             .encode_into(esi, out)
             .map_err(ObjectEncodeError::Encode)
     }

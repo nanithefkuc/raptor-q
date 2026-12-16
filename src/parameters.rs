@@ -6,6 +6,7 @@
 //! tabulated — the table carries no primes beyond `S` and `W`.
 
 use crate::error::ParameterError;
+use crate::rand::fastmod_recip;
 use crate::tables::TABLE_2;
 
 /// The largest supported `K'` (and therefore `K`).
@@ -34,6 +35,17 @@ pub struct Parameters {
     pub u: u32,
     /// LT symbols that are not LDPC symbols, `W - S`.
     pub b: u32,
+    /// Precomputed odd multiplier `A = (53591 + J * 997) | 1` (wrapping) for `Tuple[K', X]`.
+    pub(crate) tuple_a: u32,
+    /// Precomputed offset `B = 10267 * (J + 1)` (wrapping) for `Tuple[K', X]`.
+    pub(crate) tuple_b: u32,
+    /// Lemire fastmod reciprocals for `W`, `W - 1`, `P1`, `P1 - 1`, `H`, `H - 1`.
+    pub(crate) recip_w: u64,
+    pub(crate) recip_w_m1: u64,
+    pub(crate) recip_p1: u64,
+    pub(crate) recip_p1_m1: u64,
+    pub(crate) recip_h: u64,
+    pub(crate) recip_h_m1: u64,
 }
 
 impl Parameters {
@@ -67,6 +79,11 @@ impl Parameters {
             reason: "W > K' + S + H",
         })?;
         let p1 = smallest_prime_at_least(p);
+        let mut tuple_a = 53_591u32.wrapping_add(j.wrapping_mul(997));
+        if tuple_a.is_multiple_of(2) {
+            tuple_a = tuple_a.wrapping_add(1);
+        }
+        let tuple_b = 10_267u32.wrapping_mul(j.wrapping_add(1));
         Ok(Self {
             k_prime,
             j,
@@ -78,6 +95,14 @@ impl Parameters {
             p1,
             u: p - h,
             b: w - s,
+            tuple_a,
+            tuple_b,
+            recip_w: fastmod_recip(w),
+            recip_w_m1: fastmod_recip(w - 1),
+            recip_p1: fastmod_recip(p1),
+            recip_p1_m1: fastmod_recip(p1 - 1),
+            recip_h: fastmod_recip(h),
+            recip_h_m1: fastmod_recip(h - 1),
         })
     }
 

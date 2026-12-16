@@ -10,6 +10,7 @@
 //! and distinct.
 
 use alloc::vec;
+#[cfg(feature = "internals")]
 use alloc::vec::Vec;
 
 use gfm::hybrid::Hybrid;
@@ -17,53 +18,72 @@ use gfm::hybrid::Hybrid;
 use crate::RfcField;
 use crate::parameters::Parameters;
 
-/// Builds the `S` LDPC row supports (sorted, distinct).
+/// Builds the `S` LDPC row supports (sorted, distinct) in a single pass
+/// without sorting or post-hoc cancellation.
+#[cfg(feature = "internals")]
 #[must_use]
 pub fn row_supports(params: &Parameters) -> Vec<Vec<u32>> {
     let (s, b, w, p) = (params.s, params.b, params.w, params.p);
-    let mut rows: Vec<Vec<u32>> = vec![Vec::new(); s as usize];
+    let cap = (3 * b.div_ceil(s) + 3) as usize;
+    let mut rows: Vec<Vec<u32>> = (0..s).map(|_| Vec::with_capacity(cap)).collect();
+
+    let mut base = 0u32;
+    let mut a_mod = 1u32; // (1 + i / s) % s; s is prime >= 7 so 1 < s.
     for i in 0..b {
-        let a = 1 + i / s;
-        let base = i % s;
-        rows[base as usize].push(i);
-        rows[((base + a) % s) as usize].push(i);
-        rows[((base + 2 * a) % s) as usize].push(i);
+        let r0 = base;
+        if a_mod == 0 {
+            // Three coincident taps on `r0` fold to one over GF(2).
+            rows[r0 as usize].push(i);
+        } else {
+            // `s` is an odd prime, so `a_mod != 0` guarantees `r0`, `r1`, `r2`
+            // are pairwise distinct.
+            let mut r1 = r0 + a_mod;
+            if r1 >= s {
+                r1 -= s;
+            }
+            let mut r2 = r1 + a_mod;
+            if r2 >= s {
+                r2 -= s;
+            }
+            rows[r0 as usize].push(i);
+            rows[r1 as usize].push(i);
+            rows[r2 as usize].push(i);
+        }
+        base += 1;
+        if base == s {
+            base = 0;
+            a_mod += 1;
+            if a_mod == s {
+                a_mod = 0;
+            }
+        }
     }
-    for i in 0..s {
-        let row = &mut rows[i as usize];
-        row.push(w + i % p);
-        row.push(w + (i + 1) % p);
-        row.push(b + i);
-        // One identity tap; the W-taps cannot coincide with any first-loop
-        // tap (disjoint column ranges) but can coincide with each other.
-    }
-    for row in &mut rows {
-        row.sort_unstable();
-        cancel_even_runs(row);
+
+    let mut r_mod = 0u32;
+    for (r, row) in rows.iter_mut().enumerate() {
+        // Identity column `b + r` lies in `[b, w)`, strictly above `< b`.
+        row.push(b + r as u32);
+        // PI taps `w + r % p` and `w + (r + 1) % p` lie in `[w, w + p)` and
+        // are distinct since `p >= 10`.
+        let next = if r_mod + 1 == p { 0 } else { r_mod + 1 };
+        let (lo, hi) = if r_mod < next {
+            (r_mod, next)
+        } else {
+            (next, r_mod)
+        };
+        row.push(w + lo);
+        row.push(w + hi);
+        r_mod = next;
+        debug_assert!(
+            row.windows(2).all(|pair| pair[0] < pair[1]),
+            "LDPC support must be strictly ascending"
+        );
     }
     rows
 }
 
-/// In-place XOR-fold: a value appearing an even number of times cancels.
-fn cancel_even_runs(sorted: &mut Vec<u32>) {
-    let mut write = 0;
-    let mut read = 0;
-    while read < sorted.len() {
-        let value = sorted[read];
-        let mut count = 1;
-        while read + count < sorted.len() && sorted[read + count] == value {
-            count += 1;
-        }
-        if count % 2 == 1 {
-            sorted[write] = value;
-            write += 1;
-        }
-        read += count;
-    }
-    sorted.truncate(write);
-}
-
-/// Streams the LDPC rows into `sink` with zero right-hand sides.
+/// Streams the LDPC rows into `sink` with zero right-hand sides using one
+/// flat backing buffer (avoiding `S` separate `Vec` allocations).
 pub(crate) fn push_rows(
     params: &Parameters,
     sym_len: usize,
@@ -71,7 +91,69 @@ pub(crate) fn push_rows(
     zeros: &[u8],
 ) {
     debug_assert_eq!(zeros.len(), sym_len);
-    for support in row_supports(params) {
-        sink.push_binary_row(&support, zeros);
+    let (s, b, w, p) = (params.s, params.b, params.w, params.p);
+    let s_usize = s as usize;
+    let stride = (3 * b.div_ceil(s) + 3) as usize;
+    let mut buf = vec![0u32; s_usize * stride];
+    let mut lens = vec![0usize; s_usize];
+
+    let mut base = 0u32;
+    let mut a_mod = 1u32;
+    for i in 0..b {
+        let r0 = base as usize;
+        if a_mod == 0 {
+            let pos = lens[r0];
+            buf[r0 * stride + pos] = i;
+            lens[r0] = pos + 1;
+        } else {
+            let mut r1 = base + a_mod;
+            if r1 >= s {
+                r1 -= s;
+            }
+            let mut r2 = r1 + a_mod;
+            if r2 >= s {
+                r2 -= s;
+            }
+            let r1 = r1 as usize;
+            let r2 = r2 as usize;
+            let p0 = lens[r0];
+            buf[r0 * stride + p0] = i;
+            lens[r0] = p0 + 1;
+            let p1 = lens[r1];
+            buf[r1 * stride + p1] = i;
+            lens[r1] = p1 + 1;
+            let p2 = lens[r2];
+            buf[r2 * stride + p2] = i;
+            lens[r2] = p2 + 1;
+        }
+        base += 1;
+        if base == s {
+            base = 0;
+            a_mod += 1;
+            if a_mod == s {
+                a_mod = 0;
+            }
+        }
+    }
+
+    let mut r_mod = 0u32;
+    for (r, &len) in lens.iter().enumerate() {
+        let off = r * stride;
+        let next = if r_mod + 1 == p { 0 } else { r_mod + 1 };
+        let (lo, hi) = if r_mod < next {
+            (r_mod, next)
+        } else {
+            (next, r_mod)
+        };
+        buf[off + len] = b + r as u32;
+        buf[off + len + 1] = w + lo;
+        buf[off + len + 2] = w + hi;
+        let support = &buf[off..off + len + 3];
+        debug_assert!(
+            support.windows(2).all(|pair| pair[0] < pair[1]),
+            "LDPC support must be strictly ascending"
+        );
+        sink.push_binary_row(support, zeros);
+        r_mod = next;
     }
 }
