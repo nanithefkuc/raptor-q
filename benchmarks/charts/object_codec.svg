@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="336" viewBox="0 0 960 336" role="img" aria-label="Multi-Block Object Codec Latency (Z = 8, K = 100, T = 1,024 B, F = 800 KiB)">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1f2937; }
+    .title { font-size: 16px; font-weight: 700; }
+    .subtitle { font-size: 12px; fill: #4b5563; }
+    .panel-title { font-size: 13px; font-weight: 600; fill: #111827; }
+    .group-label { font-size: 11.5px; font-weight: 600; fill: #374151; }
+    .tick-label { font-size: 10.5px; fill: #6b7280; }
+    .val-label { font-size: 10.5px; font-weight: 500; fill: #1f2937; }
+    .legend-label { font-size: 11.5px; fill: #1f2937; }
+    .axis-title { font-size: 11px; fill: #4b5563; }
+  </style>
+  <rect x="0" y="0" width="960" height="336" fill="#ffffff" rx="6" />
+  <rect x="0.5" y="0.5" width="959" height="335" fill="none" stroke="#e5e7eb" rx="6" />
+  <text x="20" y="28" class="title">Multi-Block Object Codec Latency (Z = 8, K = 100, T = 1,024 B, F = 800 KiB)</text>
+  <text x="20" y="48" class="subtitle">Criterion median latency (µs) — lower is better — xssnick/raptorq is single-block only (omitted)</text>
+  <rect x="20.0" y="64.0" width="12" height="12" rx="2" fill="#0072B2" />
+  <text x="37.0" y="74.0" class="legend-label">raptor-q</text>
+  <rect x="140.0" y="64.0" width="12" height="12" rx="2" fill="#E69F00" />
+  <text x="157.0" y="74.0" class="legend-label">cberner/raptorq</text>
+  <rect x="290.0" y="64.0" width="12" height="12" rx="2" fill="#009E73" />
+  <text x="307.0" y="74.0" class="legend-label">graptor-q</text>
+  <text x="20.0" y="124.0" class="panel-title">Encode (8 blocks + 1 repair/block)</text>
+  <line x1="102.00" y1="134.0" x2="102.00" y2="286.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="102.00" y="300.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="162.80" y1="134.0" x2="162.80" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="162.80" y="300.0" text-anchor="middle" class="tick-label">250</text>
+  <line x1="223.60" y1="134.0" x2="223.60" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="223.60" y="300.0" text-anchor="middle" class="tick-label">500</text>
+  <line x1="284.40" y1="134.0" x2="284.40" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="284.40" y="300.0" text-anchor="middle" class="tick-label">750</text>
+  <line x1="345.20" y1="134.0" x2="345.20" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="345.20" y="300.0" text-anchor="middle" class="tick-label">1,000</text>
+  <line x1="406.00" y1="134.0" x2="406.00" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="406.00" y="300.0" text-anchor="middle" class="tick-label">1,250</text>
+  <text x="254.00" y="316.0" text-anchor="middle" class="axis-title">Median latency (µs, lower is better)</text>
+  <text x="94.0" y="174.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="102.00" y="142.0" width="124.59" height="16" rx="2" fill="#0072B2" />
+  <text x="231.59" y="154.0" class="val-label">512</text>
+  <rect x="102.00" y="162.0" width="152.71" height="16" rx="2" fill="#E69F00" />
+  <text x="259.71" y="174.0" class="val-label">628</text>
+  <rect x="102.00" y="182.0" width="66.87" height="16" rx="2" fill="#009E73" />
+  <text x="173.87" y="194.0" class="val-label">275</text>
+  <text x="94.0" y="254.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="102.00" y="222.0" width="218.52" height="16" rx="2" fill="#0072B2" />
+  <text x="325.52" y="234.0" class="val-label">899</text>
+  <rect x="102.00" y="242.0" width="188.95" height="16" rx="2" fill="#E69F00" />
+  <text x="295.95" y="254.0" class="val-label">777</text>
+  <rect x="102.00" y="262.0" width="119.76" height="16" rx="2" fill="#009E73" />
+  <text x="226.76" y="274.0" class="val-label">492</text>
+  <text x="498.0" y="124.0" class="panel-title">Decode (5% erasure per block)</text>
+  <line x1="580.00" y1="134.0" x2="580.00" y2="286.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="580.00" y="300.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="681.33" y1="134.0" x2="681.33" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="681.33" y="300.0" text-anchor="middle" class="tick-label">1,000</text>
+  <line x1="782.67" y1="134.0" x2="782.67" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="782.67" y="300.0" text-anchor="middle" class="tick-label">2,000</text>
+  <line x1="884.00" y1="134.0" x2="884.00" y2="286.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="884.00" y="300.0" text-anchor="middle" class="tick-label">3,000</text>
+  <text x="732.00" y="316.0" text-anchor="middle" class="axis-title">Median latency (µs, lower is better)</text>
+  <text x="572.0" y="174.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="580.00" y="142.0" width="123.82" height="16" rx="2" fill="#0072B2" />
+  <text x="708.82" y="154.0" class="val-label">1,222</text>
+  <rect x="580.00" y="162.0" width="154.12" height="16" rx="2" fill="#E69F00" />
+  <text x="739.12" y="174.0" class="val-label">1,521</text>
+  <rect x="580.00" y="182.0" width="59.97" height="16" rx="2" fill="#009E73" />
+  <text x="644.97" y="194.0" class="val-label">592</text>
+  <text x="572.0" y="254.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="580.00" y="222.0" width="212.15" height="16" rx="2" fill="#0072B2" />
+  <text x="797.15" y="234.0" class="val-label">2,094</text>
+  <rect x="580.00" y="242.0" width="218.13" height="16" rx="2" fill="#E69F00" />
+  <text x="803.13" y="254.0" class="val-label">2,153</text>
+  <rect x="580.00" y="262.0" width="112.20" height="16" rx="2" fill="#009E73" />
+  <text x="697.20" y="274.0" class="val-label">1,107</text>
+</svg>

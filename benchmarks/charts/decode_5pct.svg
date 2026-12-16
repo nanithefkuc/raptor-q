@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="376" viewBox="0 0 960 376" role="img" aria-label="Single-Block 5% Erasure Decode Latency (T = 1,024 B)">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1f2937; }
+    .title { font-size: 16px; font-weight: 700; }
+    .subtitle { font-size: 12px; fill: #4b5563; }
+    .panel-title { font-size: 13px; font-weight: 600; fill: #111827; }
+    .group-label { font-size: 11.5px; font-weight: 600; fill: #374151; }
+    .tick-label { font-size: 10.5px; fill: #6b7280; }
+    .val-label { font-size: 10.5px; font-weight: 500; fill: #1f2937; }
+    .legend-label { font-size: 11.5px; fill: #1f2937; }
+    .axis-title { font-size: 11px; fill: #4b5563; }
+  </style>
+  <rect x="0" y="0" width="960" height="376" fill="#ffffff" rx="6" />
+  <rect x="0.5" y="0.5" width="959" height="375" fill="none" stroke="#e5e7eb" rx="6" />
+  <text x="20" y="28" class="title">Single-Block 5% Erasure Decode Latency (T = 1,024 B)</text>
+  <text x="20" y="48" class="subtitle">Criterion median latency (µs) — lower is better — native best tier (i7-12700K: v3_gfni_crypto, i5-1135G7: v4x)</text>
+  <rect x="20.0" y="64.0" width="12" height="12" rx="2" fill="#0072B2" />
+  <text x="37.0" y="74.0" class="legend-label">raptor-q</text>
+  <rect x="140.0" y="64.0" width="12" height="12" rx="2" fill="#E69F00" />
+  <text x="157.0" y="74.0" class="legend-label">cberner/raptorq</text>
+  <rect x="290.0" y="64.0" width="12" height="12" rx="2" fill="#009E73" />
+  <text x="307.0" y="74.0" class="legend-label">graptor-q</text>
+  <rect x="410.0" y="64.0" width="12" height="12" rx="2" fill="#CC79A7" />
+  <text x="427.0" y="74.0" class="legend-label">xssnick/raptorq</text>
+  <text x="20.0" y="124.0" class="panel-title">K = 100, T = 1,024 B (100 KiB, 5 lost)</text>
+  <line x1="102.00" y1="134.0" x2="102.00" y2="326.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="102.00" y="340.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="203.33" y1="134.0" x2="203.33" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="203.33" y="340.0" text-anchor="middle" class="tick-label">100</text>
+  <line x1="304.67" y1="134.0" x2="304.67" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="304.67" y="340.0" text-anchor="middle" class="tick-label">200</text>
+  <line x1="406.00" y1="134.0" x2="406.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="406.00" y="340.0" text-anchor="middle" class="tick-label">300</text>
+  <text x="254.00" y="356.0" text-anchor="middle" class="axis-title">Median latency (µs, lower is better)</text>
+  <text x="94.0" y="184.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="102.00" y="142.0" width="117.16" height="16" rx="2" fill="#0072B2" />
+  <text x="224.16" y="154.0" class="val-label">116</text>
+  <rect x="102.00" y="162.0" width="144.41" height="16" rx="2" fill="#E69F00" />
+  <text x="251.41" y="174.0" class="val-label">143</text>
+  <rect x="102.00" y="182.0" width="73.85" height="16" rx="2" fill="#009E73" />
+  <text x="180.85" y="194.0" class="val-label">72.9</text>
+  <rect x="102.00" y="202.0" width="71.12" height="16" rx="2" fill="#CC79A7" />
+  <text x="178.12" y="214.0" class="val-label">70.2</text>
+  <text x="94.0" y="284.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="102.00" y="242.0" width="202.07" height="16" rx="2" fill="#0072B2" />
+  <text x="309.07" y="254.0" class="val-label">199</text>
+  <rect x="102.00" y="262.0" width="231.97" height="16" rx="2" fill="#E69F00" />
+  <text x="338.97" y="274.0" class="val-label">229</text>
+  <rect x="102.00" y="282.0" width="131.61" height="16" rx="2" fill="#009E73" />
+  <text x="238.61" y="294.0" class="val-label">130</text>
+  <rect x="102.00" y="302.0" width="135.97" height="16" rx="2" fill="#CC79A7" />
+  <text x="242.97" y="314.0" class="val-label">134</text>
+  <text x="498.0" y="124.0" class="panel-title">K = 1,000, T = 1,024 B (1,000 KiB, 50 lost)</text>
+  <line x1="580.00" y1="134.0" x2="580.00" y2="326.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="580.00" y="340.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="656.00" y1="134.0" x2="656.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="656.00" y="340.0" text-anchor="middle" class="tick-label">1,000</text>
+  <line x1="732.00" y1="134.0" x2="732.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="732.00" y="340.0" text-anchor="middle" class="tick-label">2,000</text>
+  <line x1="808.00" y1="134.0" x2="808.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="808.00" y="340.0" text-anchor="middle" class="tick-label">3,000</text>
+  <line x1="884.00" y1="134.0" x2="884.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="884.00" y="340.0" text-anchor="middle" class="tick-label">4,000</text>
+  <text x="732.00" y="356.0" text-anchor="middle" class="axis-title">Median latency (µs, lower is better)</text>
+  <text x="572.0" y="184.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="580.00" y="142.0" width="125.40" height="16" rx="2" fill="#0072B2" />
+  <text x="710.40" y="154.0" class="val-label">1,650</text>
+  <rect x="580.00" y="162.0" width="138.96" height="16" rx="2" fill="#E69F00" />
+  <text x="723.96" y="174.0" class="val-label">1,828</text>
+  <rect x="580.00" y="182.0" width="77.68" height="16" rx="2" fill="#009E73" />
+  <text x="662.68" y="194.0" class="val-label">1,022</text>
+  <rect x="580.00" y="202.0" width="63.59" height="16" rx="2" fill="#CC79A7" />
+  <text x="648.59" y="214.0" class="val-label">837</text>
+  <text x="572.0" y="284.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="580.00" y="242.0" width="215.54" height="16" rx="2" fill="#0072B2" />
+  <text x="800.54" y="254.0" class="val-label">2,836</text>
+  <rect x="580.00" y="262.0" width="206.30" height="16" rx="2" fill="#E69F00" />
+  <text x="791.30" y="274.0" class="val-label">2,714</text>
+  <rect x="580.00" y="282.0" width="139.01" height="16" rx="2" fill="#009E73" />
+  <text x="724.01" y="294.0" class="val-label">1,829</text>
+  <rect x="580.00" y="302.0" width="121.12" height="16" rx="2" fill="#CC79A7" />
+  <text x="706.12" y="314.0" class="val-label">1,594</text>
+</svg>

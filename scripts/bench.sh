@@ -25,6 +25,7 @@ Modes:
   save [name] [args...]           Save Criterion baseline (`before`)
   compare [name] [args...]        Compare against Criterion baseline (`before`)
   run [name] [args...]            Run Criterion with raw arguments
+  native [args...]                Run dev-only 4-way competitor harness (`benchmarks/native`)
   profile [args...]               Build profiling profile with frame pointers
   perf <name> [seconds] [args...] Record perf profile for one bench target
 
@@ -46,6 +47,13 @@ EOF
         name="${1:-}"
         [[ $# -gt 0 ]] && shift
         run_criterion "${name}" "$@"
+        ;;
+    native)
+        core=$(resolve_bench_core)
+        echo "pinned to core ${core}"
+        exec taskset -c "${core}" cargo bench \
+            --manifest-path "$(dirname "$0")/../benchmarks/native/Cargo.toml" \
+            --bench all_competitors -- "$@"
         ;;
     profile)
         RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling --all-features --all-targets "$@"

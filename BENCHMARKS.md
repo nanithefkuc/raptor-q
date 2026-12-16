@@ -1,196 +1,160 @@
 # Benchmarks
 
-Criterion groups in `benches/codec.rs`. Unless noted, numbers come from
-`cargo bench -- --quick` (fast mode, ±5%) on the development host; treat
-them as scale indicators, not records — full runs accompany any
-performance change.
+## How to Read These Results
 
-## Baseline — initial implementation
+- Host order in every paired cell: `i7-12700K / i5-1135G7` (`-` means not measured).
+- Main tables report each host's native best tier: `v3_gfni_crypto` (default features) on the i7-12700K and `v4x` (`--features simd512`) on the i5-1135G7. The matched-tier table isolates `simd512` on the i5-1135G7 within one session.
+- Direction: lower latency (`µs`, `ms`, `ns/symbol`) is better; higher throughput (`GiB/s`) is better. Units appear in column headers only.
+- Cells report Criterion medians (`median.point_estimate`); 95% confidence intervals, sample spreads, and raw metadata live in [benchmarks/sessions.json](benchmarks/sessions.json).
+- Geometry & byte accounting: single-block cases cover `K` source symbols of `T` bytes (`K × T` payload bytes); steady-state repair emits 64 consecutive repair symbols at `K = 1,000` (`64 × T` bytes); multi-block object cases encode/decode `Z = 8` blocks of `K = 100`, `T = 1,024 B` (`F = 819,200` bytes). `GiB/s` uses binary gigabytes (`1,073,741,824 B`).
 
-Host: Intel Core Ultra 7 258V, Linux x86-64, release profile, default
-features (runtime-dispatched `fgf` backend).
+## Hosts & Provenance
 
-| Group | Case | Baseline | After `gfm` perf/hybrid-scheduler |
-| --- | --- | --- | --- |
-| prepare (T=64, new + first repair) | K=10 | 34 µs | 29 µs |
-| | K=100 | 597 µs | 260 µs |
-| | K=1000 | 28.9 ms | 5.1 ms |
-| | K=56403 | 297 s | 1.91 s |
-| repair (steady state, K=1000) | T=64 | 82 ns/symbol | 80 ns/symbol |
-| | T=1024 | 199 ns/symbol | 188 ns/symbol |
-| decode (T=64, 5% loss, repairs to completion) | K=10 | 30 µs | 26 µs |
-| | K=100 | 567 µs | 278 µs |
-| | K=1000 | 27 ms | 5.2 ms |
+| Host | Microarchitecture | Native Tier | Build | OS | Rust | Revision |
+| --- | --- | --- | --- | --- | --- | --- |
+| Intel Core i7-12700K | Alder Lake (x86-64-v3 + GFNI) | `v3_gfni_crypto` | default features | Linux 7.2.6-1-cachyos x86_64 | `1.100.1` | `0d1e8bd` |
+| Intel Core i5-1135G7 | Tiger Lake (AVX-512 + GFNI) | `v4x` | `--features simd512` | Linux 7.2.7-arch1-1 x86_64 | `1.100.1` | `0d1e8bd` |
 
-## Notes
+| Setting | Value |
+| --- | --- |
+| Execution | One pinned isolated core (`ETALE_CORE=8` / `3`), exclusive target CPU lock, ASLR disabled (`setarch x86_64 -R`) |
+| Profile | `[profile.bench]`: thin LTO, `codegen-units = 1` |
+| Tier evidence | `tests/backend.rs` with `RAPTOR_Q_REQUIRE_TIER` passed for `v3_gfni_crypto` on both hosts and `v4x` (`--all-features`) on the i5-1135G7 |
+| Aggregation | Criterion `median.point_estimate` per case (30 samples for `K <= 1,000`, 10 for `K = 56,403`, 40 for repair batches, 25 for objects); each host from one session |
+| Core dependencies | `fgf` 4.5.0, `gfm` 2.2.4 (locked in `benchmarks/native/Cargo.lock`; crate caret floor `2.2.3`), `wchannel` 0.2.0, `criterion` 0.8.2 |
+| Benchmarked codecs | `raptor-q` (Rust, MIT, `0d1e8bd`); `cberner/raptorq` (`raptorq 2.0.2`, Rust, Apache-2.0); `mstephenholl/graptor-q` (`v0.2.2`, Go `1.27.1`, MIT, static c-archive); `xssnick/raptorq` (`v1.6.0`, Go `1.27.1`, MIT, static c-archive) |
 
-- Repair generation is XOR-gather bound (82 ns at T=64) and meets the
-  steady-state zero-allocation contract (`tests/zero_alloc.rs`).
-- `prepare/56403` was quadratic-in-`L` inside `gfm::Hybrid`'s generic
-  sparse scheduler (per-iteration weight recounts and row scans, plus
-  one full-length merge per pivot on the dense HDPC rows). The fix —
-  incremental weights, deferred dense rows, bucketed selection, and a
-  column-to-row index — landed in `gfm` behind its own measured change
-  (`gfm` `perf/hybrid-scheduler`); this crate now pushes its HDPC rows
-  as deferred equations. The frozen differential fixtures pass
-  byte-identically before and after, proving the schedule change is
-  answer-invariant. Strategy-by-strategy measurements live in `gfm`'s
-  `BENCHMARKS.md`.
-- The decoder re-solves the full system once per newly-sufficient push;
-  completions at realistic overhead cost one to three solves.
+## Single-Block Encode: Prepare + First Repair (`K = 10..1,000`)
 
-## HDPC rows built without sorting
+Construct a single-block encoder over `K × T` bytes and emit repair symbol `ESI = K`. `cberner/raptorq` and `graptor-q` provide both cold solves (no encoding-plan cache) and cached-plan calls; `raptor-q` does not maintain a process-global plan cache.
 
-`hdpc::rows()` emitted each row's `(column, coefficient)` pairs in
-descending-column order during the right-to-left recurrence, appended the
-identity column at the end, then sorted each row ascending. Because the
-walked columns are strictly descending and every identity column `kp_s + i`
-exceeds them all, prepending the identity before the walk and reversing in
-place produces exactly the same ascending output — byte-identical under the
-frozen `hdpc_rows_match_oracle_fingerprints` oracle. (A first attempt kept
-the identity last and reversed naively; the same fingerprint guard rejected
-it before landing.) Row vectors also reserve their exact final capacity
-(`kp_s + 1` entries), removing the growth reallocations — roughly 15 MB of
-tuple churn per call at `K' = 56403`.
+| Symbol Size (`B`) | `K` | `raptor-q` (`µs`) | `cberner/raptorq` cold (`µs`) | `cberner/raptorq` cached (`µs`) | `graptor-q` cold (`µs`) | `graptor-q` cached (`µs`) | `xssnick/raptorq` (`µs`) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 10 | 15.8 / 29.0 | 11.9 / 21.2 | 2.00 / 3.80 | 8.48 / 15.7 | 2.23 / 4.54 | 5.97 / 11.9 |
+| 64 | 100 | 81.0 / 148 | 104 / 185 | 13.8 / 24.4 | 31.1 / 57.7 | 8.02 / 15.8 | 29.2 / 56.0 |
+| 64 | 1,000 | 992 / 1,813 | 1,165 / 1,973 | 136 / 228 | 398 / 666 | 69.6 / 132 | 411 / 757 |
+| 1,024 | 10 | 21.3 / 38.2 | 20.1 / 25.5 | 10.2 / 7.51 | 12.7 / 22.9 | 6.39 / 11.5 | 16.0 / 30.5 |
+| 1,024 | 100 | 117 / 204 | 158 / 215 | 68.6 / 54.1 | 54.4 / 99.2 | 30.3 / 55.5 | 67.7 / 135 |
+| 1,024 | 1,000 | 1,584 / 2,685 | 1,669 / 2,689 | 642 / 966 | 637 / 1,119 | 305 / 545 | 789 / 1,605 |
 
-Paired criterion medians against the saved pre-change baseline (`--quick`,
-pinned CPU, calm windows; the session's noise band was ±5–8%):
+## Steady-State Repair Generation (`K = 1,000`, 64-Symbol Batch)
 
-| Case | sorted | reversed | change |
-| --- | ---: | ---: | ---: |
-| prepare/56403 | 485.9 ms | 466.8 ms | −3.9% |
-| prepare/1000 | 1.983 ms | 1.870 ms | −5.4% |
-| prepare/100 | 135.5 µs | 123.5 µs | −8.8% |
-| decode/1000 | 2.147 ms | 1.965 ms | −8.7% |
-| decode/10 | 22.7 µs | 20.8 µs | −8.5% |
-| repair/64 (control) | 93.2 ns | 89.2 ns | within noise |
+Emit 64 consecutive repair symbols from an already-prepared encoder at `K = 1,000`. Reported as per-symbol latency (`batch_ns / 64`) and aggregate batch throughput.
 
-Decode gains exceed prepare gains because decoder construction rebuilds the
-rows for every new block; repair generation is untouched by construction.
-The remaining profile share of HDPC construction is now the scalar
-alpha-recurrence walk itself (<1%).
+| Symbol Size (`B`) | Metric | `raptor-q` | `cberner/raptorq` | `graptor-q` | `xssnick/raptorq` |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 64 | Latency (`ns/symbol`) | 52.9 / 102 | 209 / 376 | 67.7 / 133 | 57.1 / 113 |
+| 64 | Throughput (`GiB/s`) | 1.13 / 0.586 | 0.285 / 0.158 | 0.881 / 0.447 | 1.04 / 0.530 |
+| 1,024 | Latency (`ns/symbol`) | 145 / 274 | 301 / 511 | 127 / 243 | 190 / 412 |
+| 1,024 | Throughput (`GiB/s`) | 6.58 / 3.48 | 3.16 / 1.87 | 7.52 / 3.92 | 5.02 / 2.31 |
 
-## Object layer: no scratch hops, hoisted sub-block offsets
+![Steady-state repair throughput](benchmarks/charts/repair_throughput.svg)
 
-The encoder gathered every symbol object → scratch → slab (two hops per
-symbol) and decoder reassembly mirrored it; both re-summed the sub-block
-prefix offsets per sub-block per symbol — O(N²) per block. Offsets are now
-hoisted once per construction, and with `N = 1`, where symbols are
-contiguous inside the object, the encoder copies each symbol straight into
-its slab slot while reassembly collapses to one clipped copy per block. A
-whole-block `memcpy` variant was measured first and rejected: **+19%** on
-this host (fresh-page faults interleave badly with the large-copy path);
-per-symbol direct copies won instead.
+## Single-Block Lossless Decode (0% Loss, `T = 1,024 B`)
 
-New `object` group (encode: F = 3.61 MB single max-`K` block, T = 64;
-reassembly: F = 98 KiB, T = 1024, completed decoder built in excluded
-setup). Paired criterion medians:
+Ingest all `K` source symbols (`ESI = 0..K`) and recover the complete source block with zero packet loss.
 
-| Case | before | after | change |
-| --- | ---: | ---: | ---: |
-| encode_setup N=1 | 2.272 ms | 2.146 ms | −5.5% |
-| encode_setup N=16 | 5.318 ms | 3.827 ms | −28% |
-| reassembly N=1 | 12.30 µs | 10.52 µs | −14% |
-| reassembly N=16 | 15.01 µs | 14.80 µs | −1.4% (noise) |
+| `K` | Metric | `raptor-q` | `cberner/raptorq` | `graptor-q` | `xssnick/raptorq` |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | Latency (`µs`) | 3.49 / 5.11 | 9.13 / 16.0 | 23.9 / 40.9 | 7.17 / 12.0 |
+| 100 | Throughput (`GiB/s`) | 27.3 / 18.7 | 10.5 / 5.95 | 4.00 / 2.33 | 13.3 / 7.95 |
+| 1,000 | Latency (`µs`) | 46.1 / 68.3 | 134 / 232 | 260 / 546 | 91.8 / 165 |
+| 1,000 | Throughput (`GiB/s`) | 20.7 / 14.0 | 7.10 / 4.11 | 3.67 / 1.75 | 10.4 / 5.79 |
 
-The N=16 win is the offset hoist; N=1's is the removed scratch hop (the
-compiler had not fused the old round-trip). Block-codec controls were flat.
+![Lossless decode throughput](benchmarks/charts/lossless_decode.svg)
 
-## Decoder completion: copy received source symbols
+## Single-Block Lossy Decode (5% Independent Erasure, `K = 10..1,000`)
 
-Full-rank completion regenerated every source symbol through its `Enc`
-support. A received source symbol is a retained equation of the solved
-consistent system, so its accepted bytes equal its regeneration; those
-slots now copy from the ingest slab, skipping the tuple derivation and the
-support XOR chain for ~95% of symbols at low loss. `try_decode`
-re-verification is untouched (it lives in the solver's consistency check);
-the mixed-loss round-trip tests still assert exact recovery. Three paired
-old/new runs, adjacent in time:
+Drop `max(1, floor(K / 20))` source symbols selected by `wchannel` deterministic CRN sampling, feed the surviving source symbols plus repair symbols (`lost + 2` available), and recover the full source block.
 
-| Case | before | after | paired deltas |
-| --- | ---: | ---: | --- |
-| decode/10 | 23.7 µs | 23.7 µs | flat |
-| decode/100 | 150.5 µs | 145.6 µs | −3.4% |
-| decode/1000 | 2.184 ms | 2.108 ms | −3.6%, −5.1%, −1.8% |
-| decode/56403 | 522.6 ms | ~520 ms | −0.9%, −1.8% |
+| Symbol Size (`B`) | `K` | `raptor-q` (`µs`) | `cberner/raptorq` (`µs`) | `graptor-q` (`µs`) | `xssnick/raptorq` (`µs`) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 10 | 16.2 / 29.6 | 11.2 / 19.7 | 5.82 / 11.0 | 6.14 / 12.1 |
+| 64 | 100 | 82.5 / 152 | 97.3 / 173 | 26.1 / 50.5 | 30.5 / 58.8 |
+| 64 | 1,000 | 1,003 / 1,818 | 1,101 / 1,859 | 306 / 580 | 407 / 750 |
+| 1,024 | 100 | 116 / 199 | 143 / 229 | 72.9 / 130 | 70.2 / 134 |
+| 1,024 | 1,000 | 1,650 / 2,836 | 1,828 / 2,714 | 1,022 / 1,829 | 837 / 1,594 |
 
-## Decoder duplicate detection: open-addressed index
+![5% erasure decode latency](benchmarks/charts/decode_5pct.svg)
 
-The decoder indexed accepted ESIs in a sorted `Vec<(u32, u32)>`;
-`partition_point` + `insert` made every out-of-order arrival shift half the
-vector on average — O(n²) memmove over a full ingest. Replaced by an
-insert-only open-addressed table (packed `esi << 32 | slot`, linear probing,
-golden-ratio spread), sized so all `L` slots fit below half load without
-growth; duplicate idempotence, conflicting-duplicate rejection, and the
-zero-alloc steady-state contract are unchanged (`tests/zero_alloc.rs` passes).
+## Maximum RFC Block Size (`K = 56,403`, `T = 64 B`, 3.44 MiB)
 
-New `ingest` group in `benches/codec.rs`: pushes of `K - 1` distinct symbols
-(no solve can trigger below `K`), construction excluded via `iter_batched`,
-three arrival orders. Measured as three paired old/new runs pinned to one CPU
-(`--quick`, criterion baselines); pair members are adjacent in time. Host
-load drifted up to ±15% across the session (controls moved with it in both
-directions), so deltas are taken within pairs; one window doubled *both*
-builds' `in_order/56403` alike and is excluded as environment.
+`xssnick/raptorq` is omitted (`-`) at `K = 56,403`.
 
-Worst-case medians per side, pair 1 (Core Ultra 7 258V):
+| Operation | `raptor-q` (`ms`) | `cberner/raptorq` cold (`ms`) | `cberner/raptorq` cached (`ms`) | `graptor-q` cold (`ms`) | `graptor-q` cached (`ms`) | `xssnick/raptorq` (`ms`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prepare + first repair | 133 / 262 | 116 / 205 | 10.3 / 18.1 | 31.1 / 54.3 | 4.60 / 11.8 | - / - |
+| Decode (5% erasure, 2,820 lost) | 127 / 254 | 114 / 201 | - / - | 39.5 / 68.5 | - / - | - / - |
 
-| Case | sorted vec | open index | change |
-| --- | ---: | ---: | ---: |
-| ingest/in_order/1000 | 99.5 µs | 93.7 µs | −5% |
-| ingest/interleaved/1000 | 124.0 µs | 93.7 µs | −24% |
-| ingest/reversed/1000 | 139.8 µs | 93.1 µs | −33% |
-| ingest/in_order/56403 | 5.99 ms | 5.86 ms | −2% |
-| ingest/interleaved/56403 | 75.6 ms | 5.93 ms | −92% |
-| ingest/reversed/56403 | 154.5 ms | 5.81 ms | −96% |
+## Multi-Block Object Codec (`Z = 8`, `K = 100`, `T = 1,024 B`, `F = 800 KiB`)
 
-The ordered path keeps its speed (±2% at max `K`); every out-of-order shape
-collapses onto it — arrival order no longer changes ingest cost. End-to-end
-`decode/1000` is unmoved (+0.9%, inside noise): the solve dominates there,
-and the removed penalty only mattered near max `K`. Controls (`prepare`,
-`repair`) sit inside the session's drift band.
+`raptor-q` reuses its analyzed `gfm::hybrid::Hybrid` factorization across blocks sharing `K'` inside `ObjectEncoder`. `cberner/raptorq` and `graptor-q` use their default object APIs (which include their process-global encoding-plan caches on encode). `xssnick/raptorq` exposes a single-block API only (`-`).
 
-## Comparison against `cberner/raptorq` (reference implementation)
+| Operation | `raptor-q` (`µs`) | `cberner/raptorq` (`µs`) | `graptor-q` (`µs`) | `xssnick/raptorq` (`µs`) |
+| --- | ---: | ---: | ---: | ---: |
+| Encode (8 blocks + 1 repair/block) | 512 / 899 | 628 / 777 | 275 / 492 | - / - |
+| Decode (5% erasure per block) | 1,222 / 2,094 | 1,521 / 2,153 | 592 / 1,107 | - / - |
 
-Refreshed 2026-08-26 with everything landed: the open-addressed ESI index,
-HDPC rows without sorting, the object-layer copy cuts, and completion
-copying, on top of `gfm` scheduling rounds one through five. Reference
-pinned at `83cf194` (v2.0.1, Apache-2.0); same host (Intel Core Ultra 7
-258V), release profile, pinned CPU, one harness binary, max of three timed
-runs per number, `T = 64`, single source block. Decode keeps 95% of source
-symbols and repairs to completion; each library's minimal repair count is
-probed untimed (both settled on the same counts: 5, 50, 2820), and each
-decodes its own packets to the exact source bytes (asserted by the harness).
-Their repair throughput is one `repair_packets(i, 1)` call per symbol —
-including its per-call `Vec`/packet construction — against our one
-`encode_into` into a caller buffer, so the repair rows are not directly
-comparable with the pre-refresh table's methodology.
+![Multi-block object codec latency](benchmarks/charts/object_codec.svg)
 
-| Metric | K | `raptor-q` | `raptorq` | Ratio |
-| --- | --- | --- | --- | --- |
-| prepare | 100 | 0.247 ms | 0.192 ms | 1.28x slower |
-| prepare | 1000 | 2.312 ms | 1.506 ms | 1.54x slower |
-| prepare | 56403 | 527.7 ms | 149.1 ms | 3.54x slower |
-| repair/symbol | 100 | 99.3 ns | 83.4 ns | 1.19x slower |
-| repair/symbol | 56403 | 334.8 ns | 788.0 ns | 2.36x faster |
-| decode | 100 | 0.175 ms | 0.126 ms | 1.39x slower |
-| decode | 1000 | 2.513 ms | 1.249 ms | 2.01x slower |
-| decode | 56403 | 527.3 ms | 127.2 ms | 4.15x slower |
+## Matched Tiers on the i5-1135G7: `simd512`
 
-Movement since the previous record (taken after `gfm`'s second scheduling
-round): prepare at max `K` 12x → 3.5x, decode at max `K` 11x → 4.2x,
-`K = 1000` decode 3.1x → 2.0x, small-`K` prepare 1.9x → 1.3x. Repair bytes
-are untouched by this session's optimizations (frozen fingerprints green),
-so the byte-identity and cross-decode results from the previous record
-carry over: at this pin, repair symbols were verified **byte-identical**
-at identical ESIs for `K` = 100, 1000, and 56403, and each library decoded
-the other's repair packets to the exact source block — the frozen-oracle
-guarantee upgraded to agreement with a second, independent, production
-implementation.
+Same session, same host (`Intel Core i5-1135G7`, `ETALE_CORE=3`). `v3_gfni_crypto` is the default feature build; `v4x` enables `--features simd512`. The fastest competitor column takes the minimum median across all competitors measured in that same session (using cold single-block prepare for parity with `raptor-q`'s uncached prepare).
 
-Where the remaining gap lives: the max-`K` prepare/decode cost is inside
-`gfm`'s solve — sparse-loop merges, deferred release, and the dense phase
-(see `gfm`'s `BENCHMARKS.md`; their `pi_solver` runs packed 64-column-word
-binary elimination against `gfm`'s byte matrices with 32-byte pitch). At
-small `K` the reference's cached encoding plans beat per-symbol tuple
-derivation, and its one-shot decode call has no per-push solve-attempt
-policy. Steady-state repair generation at max `K` leads 2.4x.
+| Workload | Unit | `raptor-q`, `v3_gfni_crypto` | `raptor-q`, `v4x` | Fastest competitor |
+| --- | --- | ---: | ---: | ---: |
+| Prepare `K = 100, T = 64 B` | `µs` | 149 | 148 | 56.0 (`xssnick/raptorq`) |
+| Prepare `K = 1,000, T = 64 B` | `µs` | 1,808 | 1,813 | 666 (`graptor-q` cold) |
+| Prepare `K = 56,403, T = 64 B` | `ms` | 266 | 262 | 54.3 (`graptor-q` cold) |
+| Prepare `K = 1,000, T = 1,024 B` | `µs` | 2,850 | 2,685 | 1,119 (`graptor-q` cold) |
+| Repair `K = 1,000, T = 64 B` (64-sym batch) | `ns/symbol` | 101 | 102 | 113 (`xssnick/raptorq`) |
+| Repair `K = 1,000, T = 1,024 B` (64-sym batch) | `ns/symbol` | 271 | 274 | 243 (`graptor-q`) |
+| 0% decode `K = 1,000, T = 1,024 B` | `µs` | 73.7 | 68.3 | 165 (`xssnick/raptorq`) |
+| 5% decode `K = 100, T = 64 B` | `µs` | 153 | 152 | 50.5 (`graptor-q`) |
+| 5% decode `K = 1,000, T = 64 B` | `µs` | 1,810 | 1,818 | 580 (`graptor-q`) |
+| 5% decode `K = 56,403, T = 64 B` | `ms` | 257 | 254 | 68.5 (`graptor-q`) |
+| 5% decode `K = 1,000, T = 1,024 B` | `µs` | 3,006 | 2,836 | 1,594 (`xssnick/raptorq`) |
+| Object encode `8 × 100 × 1,024 B` | `µs` | 925 | 899 | 492 (`graptor-q`) |
+| Object 5% decode `8 × 100 × 1,024 B` | `µs` | 2,120 | 2,094 | 1,107 (`graptor-q`) |
+
+## Unstable Cells
+
+Cells exceeding ±1.5% Criterion 95% median CI half-width or 8% sample min–max spread:
+
+| Host | Cell | Note |
+| --- | --- | --- |
+| i7-12700K | 5% decode K=1,000, T=1,024 B (`graptor-q`) | 95% CI ±1.57%, sample range 0.988–1.09 ms (spread 10.0% over 30 samples). |
+| i7-12700K | 5% decode K=10, T=64 B (`raptor-q`) | 95% CI ±2.46%, sample range 15.9–17.0 µs (spread 6.4% over 30 samples). |
+| i7-12700K | Repair batch 64, K=1,000, T=64 B (`xssnick/raptorq`) | 95% CI ±0.10%, sample range 3.56–3.97 µs (spread 11.1% over 40 samples). |
+| i5-1135G7 | 0% decode K=1,000, T=1,024 B (`graptor-q`) | 95% CI ±1.38%, sample range 505–570 µs (spread 11.8% over 30 samples). |
+| i5-1135G7 | 0% decode K=100, T=1,024 B (`xssnick/raptorq`) | 95% CI ±1.62%, sample range 11.5–12.5 µs (spread 8.1% over 30 samples). |
+| i5-1135G7 | 5% decode K=1,000, T=1,024 B (`graptor-q`) | 95% CI ±1.10%, sample range 1.70–2.06 ms (spread 19.6% over 30 samples). |
+| i5-1135G7 | 5% decode K=100, T=64 B (`raptor-q`) | 95% CI ±0.38%, sample range 151–165 µs (spread 9.4% over 30 samples). |
+| i5-1135G7 | Prepare K=10, T=1,024 B (`xssnick/raptorq`) | 95% CI ±0.36%, sample range 30.0–32.6 µs (spread 8.5% over 30 samples). |
+| i5-1135G7 | Prepare K=1,000, T=1,024 B (`xssnick/raptorq`) | 95% CI ±0.34%, sample range 1.53–1.70 ms (spread 10.3% over 30 samples). |
+| i5-1135G7 | Prepare K=56,403, T=64 B (`graptor-q`, cached) | 95% CI ±1.90%, sample range 11.6–12.1 ms (spread 5.1% over 10 samples). |
+| i5-1135G7 | Repair batch 64, K=1,000, T=1,024 B (`xssnick/raptorq`) | 95% CI ±0.22%, sample range 24.6–27.2 µs (spread 9.7% over 40 samples). |
+| i5-1135G7 | Repair batch 64, K=1,000, T=64 B (`xssnick/raptorq`) | 95% CI ±0.16%, sample range 6.84–7.48 µs (spread 8.9% over 40 samples). |
+| i5-1135G7 (`v3_gfni_crypto`) | Prepare K=100, T=64 B (`raptor-q`) | 95% CI ±0.12%, sample range 148–161 µs (spread 9.3% over 30 samples). |
+
+## Caveats & Measurement Details
+
+- Rows where other implementations have lower latency or higher throughput than `raptor-q` (native best tier):
+  - Single-block prepare (`K = 10..56,403`), 5%-loss single-block decode, and multi-block object encode/decode: `graptor-q` is faster across all measured geometries on both hosts, and `xssnick/raptorq` is faster at every measured `K <= 1,000`.
+  - Against `cberner/raptorq`: `cberner/raptorq` is faster on `K = 10` (`T = 64 B`, `T = 1,024 B`) and `K = 56,403` (`T = 64 B`) cold prepare and 5%-loss decode on both hosts, on `K = 1,000, T = 1,024 B` 5%-loss decode and multi-block object encode on the `i5-1135G7`, and via its cached-plan path at every `K` on single-block prepare. On the `i5-1135G7`, the default `v3_gfni_crypto` build is additionally slower than `cberner/raptorq` cold prepare at `K = 1,000, T = 1,024 B` (matched-tier table).
+  - Steady-state repair (`K = 1,000`, 64-symbol batch): `graptor-q` is faster at `T = 1,024 B` on both hosts.
+- Encoding-plan caches: `cberner/raptorq` (`SourceBlockEncoder::new`) and `graptor-q` (`WithPlanCache(true)`) keep process-global LRU caches of solved encoding schedules keyed by `K`. Cold columns bypass those caches (`SourceBlockEncodingPlan::generate` / `WithPlanCache(false)`). `raptor-q` has no process-global cache; `ObjectEncoder` reuses one analyzed `gfm::hybrid::Hybrid` schedule across blocks sharing `K'` within the same object.
+- Go baselines (`graptor-q v0.2.2`, `xssnick/raptorq v1.6.0`) are linked as one static `c-archive` built with Go `-mod=readonly -trimpath`, constrained to single-threaded execution (`runtime.GOMAXPROCS(1)`, `graptorq.WithConcurrency(1)`). Each Criterion iteration makes one cgo call covering a full encode, decode, or 64-symbol repair batch so FFI transition overhead is amortized; Go GC and slice allocations inside each library remain inside the timed region.
+- Every measured case runs a pre-timing parity check (`all_competitors --test`) asserting byte-identical repair symbols and exact decoded source bytes across all measured implementations.
+- 5% erasure patterns are generated by `wchannel` `v0.2.0` (`Seed` / `Domain::PatternSupport`) with common random numbers shared across all implementations.
+- Harness targets: `benches/codec.rs` (this crate), `benches/competitors.rs` (`raptor-q` vs `cberner/raptorq`), and the dev-only, unpublished `benchmarks/native/` workspace (all four implementations; requires a Go toolchain and C compiler).
+- Audit artifacts: [benchmarks/sessions.json](benchmarks/sessions.json), [benchmarks/publish.py](benchmarks/publish.py), and SVG charts under `benchmarks/charts/`.
+- Reproduce under the exclusive target CPU lock, pinned to `ETALE_CORE` with ASLR disabled:
+  ```sh
+  # Build outside the lock (add --features simd512 on AVX-512 hosts)
+  cargo bench --manifest-path benchmarks/native/Cargo.toml --bench all_competitors --no-run
+  # Run the compiled binary under etale-bench with setarch x86_64 -R, or via:
+  just bench native --noplot --save-baseline pub
+  # Verify BENCHMARKS.md and charts match benchmarks/sessions.json:
+  python3 benchmarks/publish.py --verify
+  ```

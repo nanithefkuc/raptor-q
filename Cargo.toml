@@ -13,7 +13,7 @@ categories = ["algorithms", "encoding", "no-std"]
 keywords = ["raptorq", "rfc6330", "fountain-code", "erasure-coding", "fec"]
 # Package the library, tests, benchmarks, and user-facing release documents.
 # Cargo also includes the manifest, lockfile, and generated package metadata.
-# The committed `api/` inventory, `scripts/`, and `.plans/` stay outside the package.
+# The committed `api/` inventory, `scripts/`, and `benchmarks/` stay outside the package.
 include = [
     "/src/**",
     "/tests/**",

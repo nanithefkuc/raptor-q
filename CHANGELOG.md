@@ -38,6 +38,9 @@ releases follow [Semantic Versioning](https://semver.org/).
   aligned with `fgf` and the `0.x` branch model (`main` / `v0`).
 - Opt-in `simd512` feature forwarding AVX-512 support through `fgf` and
   `gfm`.
+- Multi-implementation RFC 6330 benchmark documentation (`BENCHMARKS.md`,
+  `benchmarks/sessions.json`, `benchmarks/publish.py`, deterministic SVG
+  charts, and the dev-only `benchmarks/native/` comparison harness).
 
 ### Changed
 

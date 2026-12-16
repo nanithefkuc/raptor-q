@@ -15,3 +15,21 @@ The sole surviving `unsafe` residue in the library package is the test-only
 
 `MIRI` is empty: the library owns no `unsafe`, so `just validate miri` reports
 and skips.
+
+## Benchmark harness residue
+
+The `benchmarks/native` competitor harness is a separate `publish = false`
+development crate with its own workspace, outside the library package (`Cargo.toml`
+`include`). Its `src/lib.rs` enforces `#![deny(unsafe_code)]` at the crate root
+and confines every foreign call to safe wrappers; `benches/all_competitors.rs`
+contains no `unsafe`. Each item below carries a per-item `#[allow(unsafe_code)]`
+and an adjacent `SINCE–THUS` safety proof.
+
+| Where | Why unsafe remains |
+| --- | --- |
+| `benchmarks/native/src/lib.rs`: `unsafe extern "C"` block | Declarations of the cgo-exported C ABI entry points in `benchmarks/native/go/main.go` wrapping `mstephenholl/graptor-q` and `xssnick/raptorq`; each signature matches its exact cgo prototype. |
+| `benchmarks/native/src/lib.rs`: `graptorq_{prepare,decode,object_encode,object_decode}`, `GraptorqEncoder::{new,repairs}`, `Drop for GraptorqEncoder`, `xssnick_{prepare,decode}`, `XssnickEncoder::{new,repairs}`, `Drop for XssnickEncoder` | Synchronous calls into the Go c-archive adapters over live slices whose lengths are asserted before each call; Go-side encoder handles are owned uniquely and freed once in `Drop`. |
+
+These bindings execute foreign Go code that Miri cannot interpret, so they have
+no Miri target; the harness verifies byte-for-byte repair symbol and decoded
+payload parity across every implementation before timing.

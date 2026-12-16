@@ -1,0 +1,26 @@
+[package]
+name = "raptor-q-native-bench"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+simd512 = ["raptor-q/simd512"]
+
+[dev-dependencies]
+raptor-q = { path = "../.." }
+raptorq = "2.0.2"
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "all_competitors"
+harness = false
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

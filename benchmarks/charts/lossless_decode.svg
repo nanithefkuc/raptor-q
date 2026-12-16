@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="376" viewBox="0 0 960 376" role="img" aria-label="Single-Block Lossless Decode Throughput (0% Loss, T = 1,024 B)">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1f2937; }
+    .title { font-size: 16px; font-weight: 700; }
+    .subtitle { font-size: 12px; fill: #4b5563; }
+    .panel-title { font-size: 13px; font-weight: 600; fill: #111827; }
+    .group-label { font-size: 11.5px; font-weight: 600; fill: #374151; }
+    .tick-label { font-size: 10.5px; fill: #6b7280; }
+    .val-label { font-size: 10.5px; font-weight: 500; fill: #1f2937; }
+    .legend-label { font-size: 11.5px; fill: #1f2937; }
+    .axis-title { font-size: 11px; fill: #4b5563; }
+  </style>
+  <rect x="0" y="0" width="960" height="376" fill="#ffffff" rx="6" />
+  <rect x="0.5" y="0.5" width="959" height="375" fill="none" stroke="#e5e7eb" rx="6" />
+  <text x="20" y="28" class="title">Single-Block Lossless Decode Throughput (0% Loss, T = 1,024 B)</text>
+  <text x="20" y="48" class="subtitle">Criterion median throughput (GiB/s) — higher is better — native best tier (i7-12700K: v3_gfni_crypto, i5-1135G7: v4x)</text>
+  <rect x="20.0" y="64.0" width="12" height="12" rx="2" fill="#0072B2" />
+  <text x="37.0" y="74.0" class="legend-label">raptor-q</text>
+  <rect x="140.0" y="64.0" width="12" height="12" rx="2" fill="#E69F00" />
+  <text x="157.0" y="74.0" class="legend-label">cberner/raptorq</text>
+  <rect x="290.0" y="64.0" width="12" height="12" rx="2" fill="#009E73" />
+  <text x="307.0" y="74.0" class="legend-label">graptor-q</text>
+  <rect x="410.0" y="64.0" width="12" height="12" rx="2" fill="#CC79A7" />
+  <text x="427.0" y="74.0" class="legend-label">xssnick/raptorq</text>
+  <text x="20.0" y="124.0" class="panel-title">K = 100, T = 1,024 B (100 KiB)</text>
+  <line x1="102.00" y1="134.0" x2="102.00" y2="326.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="102.00" y="340.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="178.00" y1="134.0" x2="178.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="178.00" y="340.0" text-anchor="middle" class="tick-label">10</text>
+  <line x1="254.00" y1="134.0" x2="254.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="254.00" y="340.0" text-anchor="middle" class="tick-label">20</text>
+  <line x1="330.00" y1="134.0" x2="330.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="330.00" y="340.0" text-anchor="middle" class="tick-label">30</text>
+  <line x1="406.00" y1="134.0" x2="406.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="406.00" y="340.0" text-anchor="middle" class="tick-label">40</text>
+  <text x="254.00" y="356.0" text-anchor="middle" class="axis-title">Throughput (GiB/s, higher is better)</text>
+  <text x="94.0" y="184.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="102.00" y="142.0" width="207.72" height="16" rx="2" fill="#0072B2" />
+  <text x="314.72" y="154.0" class="val-label">27.3</text>
+  <rect x="102.00" y="162.0" width="79.43" height="16" rx="2" fill="#E69F00" />
+  <text x="186.43" y="174.0" class="val-label">10.5</text>
+  <rect x="102.00" y="182.0" width="30.39" height="16" rx="2" fill="#009E73" />
+  <text x="137.39" y="194.0" class="val-label">4.00</text>
+  <rect x="102.00" y="202.0" width="101.12" height="16" rx="2" fill="#CC79A7" />
+  <text x="208.12" y="214.0" class="val-label">13.3</text>
+  <text x="94.0" y="284.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="102.00" y="242.0" width="141.94" height="16" rx="2" fill="#0072B2" />
+  <text x="248.94" y="254.0" class="val-label">18.7</text>
+  <rect x="102.00" y="262.0" width="45.21" height="16" rx="2" fill="#E69F00" />
+  <text x="152.21" y="274.0" class="val-label">5.95</text>
+  <rect x="102.00" y="282.0" width="17.71" height="16" rx="2" fill="#009E73" />
+  <text x="124.71" y="294.0" class="val-label">2.33</text>
+  <rect x="102.00" y="302.0" width="60.39" height="16" rx="2" fill="#CC79A7" />
+  <text x="167.39" y="314.0" class="val-label">7.95</text>
+  <text x="498.0" y="124.0" class="panel-title">K = 1,000, T = 1,024 B (1,000 KiB)</text>
+  <line x1="580.00" y1="134.0" x2="580.00" y2="326.0" stroke="#9ca3af" stroke-width="1" />
+  <text x="580.00" y="340.0" text-anchor="middle" class="tick-label">0</text>
+  <line x1="681.33" y1="134.0" x2="681.33" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="681.33" y="340.0" text-anchor="middle" class="tick-label">10</text>
+  <line x1="782.67" y1="134.0" x2="782.67" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="782.67" y="340.0" text-anchor="middle" class="tick-label">20</text>
+  <line x1="884.00" y1="134.0" x2="884.00" y2="326.0" stroke="#e5e7eb" stroke-width="1" stroke-dasharray="2,3" />
+  <text x="884.00" y="340.0" text-anchor="middle" class="tick-label">30</text>
+  <text x="732.00" y="356.0" text-anchor="middle" class="axis-title">Throughput (GiB/s, higher is better)</text>
+  <text x="572.0" y="184.0" text-anchor="end" class="group-label">i7-12700K</text>
+  <rect x="580.00" y="142.0" width="209.47" height="16" rx="2" fill="#0072B2" />
+  <text x="794.47" y="154.0" class="val-label">20.7</text>
+  <rect x="580.00" y="162.0" width="71.99" height="16" rx="2" fill="#E69F00" />
+  <text x="656.99" y="174.0" class="val-label">7.10</text>
+  <rect x="580.00" y="182.0" width="37.19" height="16" rx="2" fill="#009E73" />
+  <text x="622.19" y="194.0" class="val-label">3.67</text>
+  <rect x="580.00" y="202.0" width="105.25" height="16" rx="2" fill="#CC79A7" />
+  <text x="690.25" y="214.0" class="val-label">10.4</text>
+  <text x="572.0" y="284.0" text-anchor="end" class="group-label">i5-1135G7</text>
+  <rect x="580.00" y="242.0" width="141.44" height="16" rx="2" fill="#0072B2" />
+  <text x="726.44" y="254.0" class="val-label">14.0</text>
+  <rect x="580.00" y="262.0" width="41.66" height="16" rx="2" fill="#E69F00" />
+  <text x="626.66" y="274.0" class="val-label">4.11</text>
+  <rect x="580.00" y="282.0" width="17.69" height="16" rx="2" fill="#009E73" />
+  <text x="602.69" y="294.0" class="val-label">1.75</text>
+  <rect x="580.00" y="302.0" width="58.69" height="16" rx="2" fill="#CC79A7" />
+  <text x="643.69" y="314.0" class="val-label">5.79</text>
+</svg>
