@@ -22,12 +22,13 @@
 //!
 //! Every stable item has one canonical path at the crate root:
 //!
-//! * [`Oti`], [`OTI_LEN`], [`MAX_TRANSFER_LENGTH`], [`OtiError`],
-//!   [`derive_oti`] — the 12-octet Object Transmission Information and §4.3
-//!   derivation.
+//! * [`Oti`], [`FEC_ENCODING_ID`], [`OTI_LEN`], [`COMMON_OTI_LEN`],
+//!   [`SCHEME_SPECIFIC_OTI_LEN`], [`MAX_TRANSFER_LENGTH`], [`OtiError`],
+//!   [`derive_oti`] — the 12-octet Object Transmission Information (and split
+//!   8+4 octet forms) plus §4.3 derivation.
 //! * [`Geometry`] — source-block/sub-block partitioning and symbol addressing.
-//! * [`PayloadId`], [`PAYLOAD_ID_LEN`], [`Packet`] — 4-octet FEC Payload IDs
-//!   and multi-symbol packet views.
+//! * [`PayloadId`], [`PAYLOAD_ID_LEN`], [`Packet`], [`PacketSymbols`] —
+//!   4-octet FEC Payload IDs and multi-symbol packet views.
 //! * [`EncodingSymbolId`], [`InternalSymbolId`], [`SourceBlockNumber`] —
 //!   wire identifier newtypes and ESI/ISI translation.
 //! * [`SourceBlockEncoder`], [`SourceBlockDecoder`], [`DecodeStatus`] — the
@@ -46,6 +47,7 @@
 //!   RFC tables, tuple generators, and constraint row streams for benchmarks
 //!   and experimentation. Nothing behind it is a compatibility promise.
 
+#![cfg_attr(all(doctest, feature = "std"), doc = include_str!("../README.md"))]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -92,6 +94,9 @@ pub use block::{DecodeStatus, SourceBlockDecoder, SourceBlockEncoder};
 pub use error::{DecodeError, EncodeError, ParameterError, WireError};
 pub use id::{EncodingSymbolId, InternalSymbolId, SourceBlockNumber};
 pub use object::{ObjectDecodeError, ObjectDecoder, ObjectEncodeError, ObjectEncoder};
-pub use oti::{MAX_TRANSFER_LENGTH, OTI_LEN, Oti, OtiError, derive_oti};
+pub use oti::{
+    COMMON_OTI_LEN, FEC_ENCODING_ID, MAX_TRANSFER_LENGTH, OTI_LEN, Oti, OtiError,
+    SCHEME_SPECIFIC_OTI_LEN, derive_oti,
+};
 pub use partition::Geometry;
-pub use wire::{PAYLOAD_ID_LEN, Packet, PayloadId};
+pub use wire::{PAYLOAD_ID_LEN, Packet, PacketSymbols, PayloadId};

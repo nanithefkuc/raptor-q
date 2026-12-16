@@ -1,7 +1,7 @@
 //! The systematic source-block encoder (RFC 6330 §§5.3.2–5.3.4).
 //!
 //! `K` source symbols are padded to `K'`, the `L x L` constraint system is
-//! streamed into `gfm::Hybrid` with the `P` PI columns `W..L` initially
+//! streamed into `gfm::hybrid::Hybrid` with the `P` PI columns `W..L` initially
 //! inactive, solved once for the `L` intermediate symbols, and every
 //! encoding symbol — systematic or repair — is then a supported XOR of
 //! intermediates ([`crate::tuple::enc_support`]), all coefficients one.
@@ -35,17 +35,15 @@ impl SourceBlockEncoder {
     ///
     /// # Errors
     ///
-    /// [`ParameterError`] on invalid `K` or geometry; the caller's slice
-    /// must be exactly `K*T` octets (checked as
-    /// [`EncodeError::WrongBufferSize`] would be misleading at
-    /// construction, so this too is a [`ParameterError`]).
+    /// [`ParameterError`] on invalid `K`, zero symbol size, sizing overflow,
+    /// or slice length differing from `K * T`.
     pub fn new(k: u32, symbol_size: usize, source: &[u8]) -> Result<Self, ParameterError> {
         if symbol_size == 0 {
             return Err(ParameterError::InvalidGeometry {
                 reason: "symbol size must be positive",
             });
         }
-        let expected = (u64::from(k))
+        let expected = u64::from(k)
             .checked_mul(symbol_size as u64)
             .ok_or(ParameterError::Overflow { what: "block size" })?;
         if expected != source.len() as u64 {
@@ -54,7 +52,32 @@ impl SourceBlockEncoder {
             });
         }
         let params = Parameters::for_k(k)?;
-        let mut extended = vec![0u8; params.k_prime as usize * symbol_size];
+        let extended_len = usize::try_from(params.k_prime)
+            .ok()
+            .and_then(|kp| kp.checked_mul(symbol_size))
+            .ok_or(ParameterError::Overflow {
+                what: "extended source block",
+            })?;
+        // Pre-validate solver output matrix geometry before any solver build so
+        // oversized 32-bit geometries return a typed error instead of panicking.
+        let rows = usize::try_from(params.l).map_err(|_| ParameterError::Overflow {
+            what: "encoder storage",
+        })?;
+        let pitch = symbol_size
+            .checked_next_multiple_of(64)
+            .ok_or(ParameterError::Overflow {
+                what: "encoder storage",
+            })?;
+        let storage_ok = rows
+            .checked_mul(pitch)
+            .and_then(|n| n.checked_add(63))
+            .is_some_and(|n| isize::try_from(n).is_ok());
+        if !storage_ok {
+            return Err(ParameterError::Overflow {
+                what: "encoder storage",
+            });
+        }
+        let mut extended = vec![0u8; extended_len];
         extended[..source.len()].copy_from_slice(source);
         Ok(Self {
             k,
@@ -106,7 +129,7 @@ impl SourceBlockEncoder {
         }
         self.ensure_prepared()?;
         let solution = self.intermediates.as_ref().expect("prepared above");
-        let isi = esi_value + (self.params.k_prime - self.k);
+        let isi = esi.to_internal(self.k, self.params.k_prime).get();
         let t = tuple(&self.params, isi);
         let support = enc_support(&self.params, &t, &mut self.scratch);
         let (&first, rest) = support.split_first().expect("Enc support is non-empty");

@@ -5,7 +5,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use raptor_q::{EncodingSymbolId, SourceBlockDecoder, SourceBlockEncoder};
+use raptor_q::{
+    DecodeError, DecodeStatus, EncodingSymbolId, Geometry, ObjectDecoder, ObjectEncoder, Oti,
+    Packet, PayloadId, SourceBlockDecoder, SourceBlockEncoder, SourceBlockNumber,
+};
 
 /// A global allocator that counts calls to `alloc` on the current thread.
 struct CountingAllocator;
@@ -124,10 +127,8 @@ fn steady_state_allocates_nothing() {
         decoder.push(esi(k), &out).unwrap(); // identical duplicate
     });
     assert_eq!(dup, 0, "duplicate ingest");
-    // Post-completion verification replay: a forced re-solve plus full
-    // source regeneration on the fixed row set. (Ingest of *new* symbols
-    // allocates by design — each additional equation is stored once,
-    // capacity growth — so it is not claimed here.)
+    // Post-completion verification: both new valid ESIs and corrupted ESIs
+    // verify directly against solved intermediates with zero allocations.
     let mut enc3 = SourceBlockEncoder::new(k, t, &source).unwrap();
     let mut fast = SourceBlockDecoder::new(k, t).unwrap();
     let mut first = vec![0u8; t];
@@ -138,10 +139,64 @@ fn steady_state_allocates_nothing() {
         fast.push(esi(k + i), &out).unwrap();
     }
     assert!(fast.is_complete());
+    let mut extra_valid = vec![0u8; t];
+    enc3.encode_into(esi(k + 500), &mut extra_valid).unwrap();
+    let mut extra_bad = extra_valid.clone();
+    extra_bad[0] ^= 0xFF;
+    let post_complete = count_of(&mut || {
+        assert_eq!(
+            fast.push(esi(k + 500), &extra_valid),
+            Ok(DecodeStatus::Complete)
+        );
+        assert_eq!(
+            fast.push(esi(k + 501), &extra_bad),
+            Err(DecodeError::InconsistentSymbols)
+        );
+    });
+    assert_eq!(post_complete, 0, "post-completion symbol verification");
+
     fast.try_decode().unwrap(); // warm: first solve at this exact row count
     let replay = count_of(&mut || {
         fast.try_decode().unwrap();
     });
     assert_eq!(replay, 0, "re-solve + recovery replay");
     assert_eq!(fast.source_block(), Some(&source[..]));
+
+    // ---- ObjectDecoder::push_packet with short final source symbol ----
+    let obj = noise(37, 0x5011);
+    let geo = Geometry::new(Oti::new(37, 16, 1, 1, 1).unwrap()).unwrap();
+    let mut obj_enc = ObjectEncoder::new(geo.clone(), &obj).unwrap();
+    let mut obj_dec = ObjectDecoder::new(geo.clone()).unwrap();
+    let mut s0 = vec![0u8; 16];
+    let mut s1 = vec![0u8; 16];
+    let mut s2 = vec![0u8; 16];
+    obj_enc
+        .encode_into(SourceBlockNumber::new(0), esi(0), &mut s0)
+        .unwrap();
+    obj_enc
+        .encode_into(SourceBlockNumber::new(0), esi(1), &mut s1)
+        .unwrap();
+    obj_enc
+        .encode_into(SourceBlockNumber::new(0), esi(2), &mut s2)
+        .unwrap();
+    // Push full symbols 0 and 1 (warming pre-completion path), then short
+    // 5-octet final symbol 2; pushing a pre-completion short packet into a
+    // warmed decoder or re-pushing after completion must not allocate for
+    // padding extension.
+    let p0 = Packet::new(PayloadId::new(SourceBlockNumber::new(0), esi(0)), 16, &s0).unwrap();
+    let p1 = Packet::new(PayloadId::new(SourceBlockNumber::new(0), esi(1)), 16, &s1).unwrap();
+    let p2_short = Packet::new(
+        PayloadId::new(SourceBlockNumber::new(0), esi(2)),
+        16,
+        &s2[..5],
+    )
+    .unwrap();
+    obj_dec.push_packet(p0).unwrap();
+    obj_dec.push_packet(p1).unwrap();
+    obj_dec.push_packet(p2_short).unwrap();
+    assert!(obj_dec.is_complete());
+    let short_tail_verify = count_of(&mut || {
+        assert_eq!(obj_dec.push_packet(p2_short), Ok(DecodeStatus::Complete));
+    });
+    assert_eq!(short_tail_verify, 0, "short-tail push_packet zero-alloc");
 }

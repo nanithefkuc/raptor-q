@@ -8,19 +8,23 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- The RFC 6330 object-delivery scheme: `Oti` (12-octet OTI parse/serialize
-  with the erratum-5548 transfer-length bound), `PayloadId` and `Packet`
-  (4-octet FEC Payload IDs, multi-symbol packet bodies with optional short
-  final source symbol), `Geometry` (source-block/sub-block partitioning,
-  sub-symbol gather/scatter, padding), `derive_oti` (the §4.3 recommended
-  parameter derivation), `ObjectEncoder`/`ObjectDecoder` (per-block coding
-  and exact `F`-octet reassembly).
+- The RFC 6330 object-delivery scheme: `Oti` (12-octet combined and split
+  8+4-octet Common/Scheme-Specific OTI parse/serialize with `FEC_ENCODING_ID`,
+  `COMMON_OTI_LEN`, `SCHEME_SPECIFIC_OTI_LEN`, and the erratum-5548
+  transfer-length bound), `PayloadId`, `Packet`, and `PacketSymbols` (4-octet
+  FEC Payload IDs, multi-symbol packet bodies including `G = 1` short final
+  source symbols), `Geometry` (source-block/sub-block partitioning,
+  `sub_block_offset`, `unpadded_symbol_len`, sub-symbol gather/scatter,
+  padding), `derive_oti` (the §4.3 recommended parameter derivation),
+  `ObjectEncoder`/`ObjectDecoder` (per-block coding, atomic §4.4.2
+  `push_packet` ingestion with zero-alloc short-tail padding extension, and
+  exact `F`-octet reassembly).
 - The algebraic block codec: `SourceBlockEncoder` (systematic symbols,
   on-demand repairs over solved intermediates) and the stateful
-  `SourceBlockDecoder` (deduplicated ingest, retained extra equations,
-  rank deficiency as `NeedMoreSymbols` status, missing-source regeneration,
-  inconsistency as a typed error; `try_decode` re-verifies retained
-  equations after completion).
+  `SourceBlockDecoder` (deduplicated ingest, rank deficiency as
+  `NeedMoreSymbols` status, missing-source regeneration, bounded-memory
+  zero-alloc post-completion verification, inconsistency as a typed error;
+  `try_decode` re-verifies retained equations).
 - The frozen RFC 6330 tables (`V0`–`V3`, degree thresholds, all 477 Table 2
   rows) and constraint/tuple generators behind a single visibility-only
   `internals` facade (`raptor_q::internals`), with an IETF Trust Simplified
@@ -51,3 +55,12 @@ releases follow [Semantic Versioning](https://semver.org/).
   slab rather than regenerating them from intermediates.
 - Decoder duplicate detection uses an insert-only open-addressed ESI→slot
   index sized below half load for a full solve.
+- Fixed `ObjectEncoder::new` coding-padding contamination when `N > 1` and
+  `Kt * T > F`, enforced `N <= T / Al` and (`F > 0` ⇒ `Z <= Kt`) in `Oti` and
+  `Geometry`, marked all public error enums `#[non_exhaustive]` with
+  unconditional `core::error::Error` and wrapper `From` impls, added
+  `WireError::MalformedPacket` and `ObjectDecodeError::{Wire, Incomplete}`,
+  and returned `ObjectEncodeError` from `ObjectEncoder::encode_into`.
+- Verified bidirectional RFC 6330 wire interoperability against `raptorq` and
+  added `wchannel`-driven noisy packet-channel and §5.8 empirical compliance
+  tests.

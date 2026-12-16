@@ -1,5 +1,5 @@
 pub mod raptor_q
-pub enum raptor_q::DecodeError
+#[non_exhaustive] pub enum raptor_q::DecodeError
 pub raptor_q::DecodeError::ConflictingSymbol
 pub raptor_q::DecodeError::ConflictingSymbol::esi: u32
 pub raptor_q::DecodeError::InconsistentSymbols
@@ -16,6 +16,9 @@ impl core::cmp::Eq for raptor_q::DecodeError
 pub fn raptor_q::DecodeError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::DecodeError
 pub fn raptor_q::DecodeError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::DecodeError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::DecodeError) -> Self
+impl core::error::Error for raptor_q::DecodeError
 impl core::fmt::Debug for raptor_q::DecodeError
 pub fn raptor_q::DecodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::DecodeError
@@ -52,7 +55,7 @@ impl core::marker::Unpin for raptor_q::DecodeStatus
 impl core::marker::UnsafeUnpin for raptor_q::DecodeStatus
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::DecodeStatus
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::DecodeStatus
-pub enum raptor_q::EncodeError
+#[non_exhaustive] pub enum raptor_q::EncodeError
 pub raptor_q::EncodeError::InternalInvariant
 pub raptor_q::EncodeError::InvalidEncodingSymbolId
 pub raptor_q::EncodeError::InvalidEncodingSymbolId::max: u32
@@ -67,6 +70,9 @@ impl core::cmp::Eq for raptor_q::EncodeError
 pub fn raptor_q::EncodeError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::EncodeError
 pub fn raptor_q::EncodeError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::EncodeError> for raptor_q::ObjectEncodeError
+pub fn raptor_q::ObjectEncodeError::from(raptor_q::EncodeError) -> Self
+impl core::error::Error for raptor_q::EncodeError
 impl core::fmt::Debug for raptor_q::EncodeError
 pub fn raptor_q::EncodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::EncodeError
@@ -80,9 +86,12 @@ impl core::marker::Unpin for raptor_q::EncodeError
 impl core::marker::UnsafeUnpin for raptor_q::EncodeError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::EncodeError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::EncodeError
-pub enum raptor_q::ObjectDecodeError
+#[non_exhaustive] pub enum raptor_q::ObjectDecodeError
 pub raptor_q::ObjectDecodeError::Decode(raptor_q::DecodeError)
+pub raptor_q::ObjectDecodeError::Incomplete
+pub raptor_q::ObjectDecodeError::Incomplete::sbn: raptor_q::SourceBlockNumber
 pub raptor_q::ObjectDecodeError::Parameter(raptor_q::ParameterError)
+pub raptor_q::ObjectDecodeError::Wire(raptor_q::WireError)
 impl core::clone::Clone for raptor_q::ObjectDecodeError
 pub fn raptor_q::ObjectDecodeError::clone(&self) -> Self
 impl core::clone::TrivialClone for raptor_q::ObjectDecodeError
@@ -90,6 +99,13 @@ impl core::cmp::Eq for raptor_q::ObjectDecodeError
 pub fn raptor_q::ObjectDecodeError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::ObjectDecodeError
 pub fn raptor_q::ObjectDecodeError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::DecodeError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::DecodeError) -> Self
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::ParameterError) -> Self
+impl core::convert::From<raptor_q::WireError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::WireError) -> Self
+impl core::error::Error for raptor_q::ObjectDecodeError
 impl core::fmt::Debug for raptor_q::ObjectDecodeError
 pub fn raptor_q::ObjectDecodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::ObjectDecodeError
@@ -103,7 +119,7 @@ impl core::marker::Unpin for raptor_q::ObjectDecodeError
 impl core::marker::UnsafeUnpin for raptor_q::ObjectDecodeError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::ObjectDecodeError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::ObjectDecodeError
-pub enum raptor_q::ObjectEncodeError
+#[non_exhaustive] pub enum raptor_q::ObjectEncodeError
 pub raptor_q::ObjectEncodeError::Encode(raptor_q::EncodeError)
 pub raptor_q::ObjectEncodeError::Parameter(raptor_q::ParameterError)
 impl core::clone::Clone for raptor_q::ObjectEncodeError
@@ -113,6 +129,11 @@ impl core::cmp::Eq for raptor_q::ObjectEncodeError
 pub fn raptor_q::ObjectEncodeError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::ObjectEncodeError
 pub fn raptor_q::ObjectEncodeError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::EncodeError> for raptor_q::ObjectEncodeError
+pub fn raptor_q::ObjectEncodeError::from(raptor_q::EncodeError) -> Self
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::ObjectEncodeError
+pub fn raptor_q::ObjectEncodeError::from(raptor_q::ParameterError) -> Self
+impl core::error::Error for raptor_q::ObjectEncodeError
 impl core::fmt::Debug for raptor_q::ObjectEncodeError
 pub fn raptor_q::ObjectEncodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::ObjectEncodeError
@@ -126,7 +147,7 @@ impl core::marker::Unpin for raptor_q::ObjectEncodeError
 impl core::marker::UnsafeUnpin for raptor_q::ObjectEncodeError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::ObjectEncodeError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::ObjectEncodeError
-pub enum raptor_q::OtiError
+#[non_exhaustive] pub enum raptor_q::OtiError
 pub raptor_q::OtiError::Parameter(raptor_q::ParameterError)
 pub raptor_q::OtiError::Wire(raptor_q::WireError)
 impl core::clone::Clone for raptor_q::OtiError
@@ -136,6 +157,11 @@ impl core::cmp::Eq for raptor_q::OtiError
 pub fn raptor_q::OtiError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::OtiError
 pub fn raptor_q::OtiError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::OtiError
+pub fn raptor_q::OtiError::from(raptor_q::ParameterError) -> Self
+impl core::convert::From<raptor_q::WireError> for raptor_q::OtiError
+pub fn raptor_q::OtiError::from(raptor_q::WireError) -> Self
+impl core::error::Error for raptor_q::OtiError
 impl core::fmt::Debug for raptor_q::OtiError
 pub fn raptor_q::OtiError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::OtiError
@@ -149,7 +175,7 @@ impl core::marker::Unpin for raptor_q::OtiError
 impl core::marker::UnsafeUnpin for raptor_q::OtiError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::OtiError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::OtiError
-pub enum raptor_q::ParameterError
+#[non_exhaustive] pub enum raptor_q::ParameterError
 pub raptor_q::ParameterError::InvalidDerivation
 pub raptor_q::ParameterError::InvalidDerivation::reason: &'static str
 pub raptor_q::ParameterError::InvalidGeometry
@@ -166,6 +192,13 @@ impl core::cmp::Eq for raptor_q::ParameterError
 pub fn raptor_q::ParameterError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::ParameterError
 pub fn raptor_q::ParameterError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::ParameterError) -> Self
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::ObjectEncodeError
+pub fn raptor_q::ObjectEncodeError::from(raptor_q::ParameterError) -> Self
+impl core::convert::From<raptor_q::ParameterError> for raptor_q::OtiError
+pub fn raptor_q::OtiError::from(raptor_q::ParameterError) -> Self
+impl core::error::Error for raptor_q::ParameterError
 impl core::fmt::Debug for raptor_q::ParameterError
 pub fn raptor_q::ParameterError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::ParameterError
@@ -179,11 +212,13 @@ impl core::marker::Unpin for raptor_q::ParameterError
 impl core::marker::UnsafeUnpin for raptor_q::ParameterError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::ParameterError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::ParameterError
-pub enum raptor_q::WireError
+#[non_exhaustive] pub enum raptor_q::WireError
 pub raptor_q::WireError::FieldOutOfRange
 pub raptor_q::WireError::FieldOutOfRange::field: &'static str
 pub raptor_q::WireError::FieldOutOfRange::max: u64
 pub raptor_q::WireError::FieldOutOfRange::value: u64
+pub raptor_q::WireError::MalformedPacket
+pub raptor_q::WireError::MalformedPacket::reason: &'static str
 pub raptor_q::WireError::ReservedNotZero
 pub raptor_q::WireError::ReservedNotZero::octet: u8
 pub raptor_q::WireError::Truncated
@@ -196,6 +231,11 @@ impl core::cmp::Eq for raptor_q::WireError
 pub fn raptor_q::WireError::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for raptor_q::WireError
 pub fn raptor_q::WireError::eq(&self, &Self) -> bool
+impl core::convert::From<raptor_q::WireError> for raptor_q::ObjectDecodeError
+pub fn raptor_q::ObjectDecodeError::from(raptor_q::WireError) -> Self
+impl core::convert::From<raptor_q::WireError> for raptor_q::OtiError
+pub fn raptor_q::OtiError::from(raptor_q::WireError) -> Self
+impl core::error::Error for raptor_q::WireError
 impl core::fmt::Debug for raptor_q::WireError
 pub fn raptor_q::WireError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for raptor_q::WireError
@@ -248,8 +288,10 @@ pub const fn raptor_q::Geometry::padding(&self) -> u64
 pub fn raptor_q::Geometry::scatter_symbol(&self, &mut [u8], u32, &[u8])
 pub fn raptor_q::Geometry::source_block_offset(&self, u8) -> u64
 pub fn raptor_q::Geometry::source_block_symbols(&self, u8) -> u32
+pub fn raptor_q::Geometry::sub_block_offset(&self, u8, u16) -> u64
 pub fn raptor_q::Geometry::sub_symbol_sizes(&self) -> &[u32]
 pub const fn raptor_q::Geometry::total_symbols(&self) -> u64
+pub fn raptor_q::Geometry::unpadded_symbol_len(&self, raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId) -> core::option::Option<usize>
 impl core::clone::Clone for raptor_q::Geometry
 pub fn raptor_q::Geometry::clone(&self) -> Self
 impl core::fmt::Debug for raptor_q::Geometry
@@ -296,6 +338,7 @@ pub fn raptor_q::ObjectDecoder::geometry(&self) -> &raptor_q::Geometry
 pub fn raptor_q::ObjectDecoder::is_complete(&self) -> bool
 pub fn raptor_q::ObjectDecoder::new(raptor_q::Geometry) -> core::result::Result<Self, raptor_q::ParameterError>
 pub fn raptor_q::ObjectDecoder::push(&mut self, raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId, &[u8]) -> core::result::Result<raptor_q::DecodeStatus, raptor_q::ObjectDecodeError>
+pub fn raptor_q::ObjectDecoder::push_packet(&mut self, raptor_q::Packet<'_>) -> core::result::Result<raptor_q::DecodeStatus, raptor_q::ObjectDecodeError>
 pub fn raptor_q::ObjectDecoder::write_object_into(&self, &mut [u8]) -> core::result::Result<(), raptor_q::ObjectDecodeError>
 impl core::fmt::Debug for raptor_q::ObjectDecoder
 pub fn raptor_q::ObjectDecoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -308,7 +351,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::ObjectDecoder
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::ObjectDecoder
 pub struct raptor_q::ObjectEncoder
 impl raptor_q::ObjectEncoder
-pub fn raptor_q::ObjectEncoder::encode_into(&mut self, raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId, &mut [u8]) -> core::result::Result<(), raptor_q::EncodeError>
+pub fn raptor_q::ObjectEncoder::encode_into(&mut self, raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId, &mut [u8]) -> core::result::Result<(), raptor_q::ObjectEncodeError>
 pub fn raptor_q::ObjectEncoder::geometry(&self) -> &raptor_q::Geometry
 pub fn raptor_q::ObjectEncoder::new(raptor_q::Geometry, &[u8]) -> core::result::Result<Self, raptor_q::ObjectEncodeError>
 pub fn raptor_q::ObjectEncoder::source_block_symbols(&self, u8) -> u32
@@ -326,10 +369,13 @@ impl raptor_q::Oti
 pub const fn raptor_q::Oti::alignment(&self) -> u8
 pub fn raptor_q::Oti::new(u64, u16, u8, u16, u8) -> core::result::Result<Self, raptor_q::OtiError>
 pub fn raptor_q::Oti::parse(&[u8]) -> core::result::Result<Self, raptor_q::OtiError>
+pub fn raptor_q::Oti::parse_parts(&[u8], &[u8]) -> core::result::Result<Self, raptor_q::OtiError>
 pub const fn raptor_q::Oti::source_blocks(&self) -> u8
 pub const fn raptor_q::Oti::sub_blocks(&self) -> u16
 pub const fn raptor_q::Oti::symbol_size(&self) -> u16
 pub const fn raptor_q::Oti::transfer_length(&self) -> u64
+pub fn raptor_q::Oti::write_common_to(&self, &mut [u8; 8])
+pub fn raptor_q::Oti::write_scheme_specific_to(&self, &mut [u8; 4])
 pub fn raptor_q::Oti::write_to(&self, &mut [u8; 12])
 impl core::clone::Clone for raptor_q::Oti
 pub fn raptor_q::Oti::clone(&self) -> Self
@@ -351,17 +397,25 @@ impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::Oti
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::Oti
 pub struct raptor_q::Packet<'a>
 impl<'a> raptor_q::Packet<'a>
-pub fn raptor_q::Packet<'a>::has_short_tail(&self) -> bool
+pub const fn raptor_q::Packet<'a>::has_short_tail(&self) -> bool
 pub fn raptor_q::Packet<'a>::new(raptor_q::PayloadId, usize, &'a [u8]) -> core::result::Result<Self, raptor_q::WireError>
 pub const fn raptor_q::Packet<'a>::payload_id(&self) -> raptor_q::PayloadId
 pub fn raptor_q::Packet<'a>::symbol(&self, usize) -> core::option::Option<(raptor_q::EncodingSymbolId, &'a [u8])>
-pub fn raptor_q::Packet<'a>::whole_symbols(&self) -> usize
+pub const fn raptor_q::Packet<'a>::symbol_count(&self) -> usize
+pub const fn raptor_q::Packet<'a>::symbol_size(&self) -> usize
+pub const fn raptor_q::Packet<'a>::symbols(&self) -> raptor_q::PacketSymbols<'a>
+pub const fn raptor_q::Packet<'a>::whole_symbols(&self) -> usize
 impl<'a> core::clone::Clone for raptor_q::Packet<'a>
 pub fn raptor_q::Packet<'a>::clone(&self) -> Self
 impl<'a> core::clone::TrivialClone for raptor_q::Packet<'a>
+impl<'a> core::cmp::Eq for raptor_q::Packet<'a>
+pub fn raptor_q::Packet<'a>::assert_fields_are_eq(&self)
+impl<'a> core::cmp::PartialEq for raptor_q::Packet<'a>
+pub fn raptor_q::Packet<'a>::eq(&self, &Self) -> bool
 impl<'a> core::fmt::Debug for raptor_q::Packet<'a>
 pub fn raptor_q::Packet<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'a> core::marker::Copy for raptor_q::Packet<'a>
+impl<'a> core::marker::StructuralPartialEq for raptor_q::Packet<'a>
 impl<'a> core::marker::Freeze for raptor_q::Packet<'a>
 impl<'a> core::marker::Send for raptor_q::Packet<'a>
 impl<'a> core::marker::Sync for raptor_q::Packet<'a>
@@ -369,10 +423,28 @@ impl<'a> core::marker::Unpin for raptor_q::Packet<'a>
 impl<'a> core::marker::UnsafeUnpin for raptor_q::Packet<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for raptor_q::Packet<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for raptor_q::Packet<'a>
+pub struct raptor_q::PacketSymbols<'a>
+impl core::iter::traits::exact_size::ExactSizeIterator for raptor_q::PacketSymbols<'_>
+impl core::iter::traits::marker::FusedIterator for raptor_q::PacketSymbols<'_>
+impl<'a> core::clone::Clone for raptor_q::PacketSymbols<'a>
+pub fn raptor_q::PacketSymbols<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for raptor_q::PacketSymbols<'a>
+pub fn raptor_q::PacketSymbols<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::iter::traits::iterator::Iterator for raptor_q::PacketSymbols<'a>
+pub type raptor_q::PacketSymbols<'a>::Item = (raptor_q::EncodingSymbolId, &'a [u8])
+pub fn raptor_q::PacketSymbols<'a>::next(&mut self) -> core::option::Option<Self::Item>
+pub fn raptor_q::PacketSymbols<'a>::size_hint(&self) -> (usize, core::option::Option<usize>)
+impl<'a> core::marker::Freeze for raptor_q::PacketSymbols<'a>
+impl<'a> core::marker::Send for raptor_q::PacketSymbols<'a>
+impl<'a> core::marker::Sync for raptor_q::PacketSymbols<'a>
+impl<'a> core::marker::Unpin for raptor_q::PacketSymbols<'a>
+impl<'a> core::marker::UnsafeUnpin for raptor_q::PacketSymbols<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for raptor_q::PacketSymbols<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for raptor_q::PacketSymbols<'a>
 pub struct raptor_q::PayloadId
 impl raptor_q::PayloadId
 pub const fn raptor_q::PayloadId::encoding_symbol_id(&self) -> raptor_q::EncodingSymbolId
-pub fn raptor_q::PayloadId::new(raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId) -> Self
+pub const fn raptor_q::PayloadId::new(raptor_q::SourceBlockNumber, raptor_q::EncodingSymbolId) -> Self
 pub fn raptor_q::PayloadId::parse(&[u8]) -> core::result::Result<Self, raptor_q::WireError>
 pub const fn raptor_q::PayloadId::source_block(&self) -> raptor_q::SourceBlockNumber
 pub fn raptor_q::PayloadId::write_to(&self, &mut [u8; 4])
@@ -455,8 +527,11 @@ impl core::marker::Unpin for raptor_q::SourceBlockNumber
 impl core::marker::UnsafeUnpin for raptor_q::SourceBlockNumber
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::SourceBlockNumber
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::SourceBlockNumber
+pub const raptor_q::COMMON_OTI_LEN: usize
+pub const raptor_q::FEC_ENCODING_ID: u8
 pub const raptor_q::MAX_TRANSFER_LENGTH: u64
 pub const raptor_q::OTI_LEN: usize
 pub const raptor_q::PAYLOAD_ID_LEN: usize
+pub const raptor_q::SCHEME_SPECIFIC_OTI_LEN: usize
 pub fn raptor_q::derive_oti(u64, u64, u16, u8, u16) -> core::result::Result<raptor_q::Oti, raptor_q::OtiError>
 # external re-exports

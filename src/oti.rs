@@ -2,12 +2,15 @@
 //! (RFC 6330 §3.3, Figure 2 + Figure 3).
 //!
 //! ```text
-//! octets 0..5   F, 40-bit unsigned, network order (erratum 5548 cap)
-//! octet  5      reserved, MUST be zero
-//! octets 6..8   T, 16-bit unsigned, network order
-//! octet  8      Z, 8-bit unsigned
-//! octets 9..11  N, 16-bit unsigned, network order
-//! octet  11     Al, 8-bit unsigned
+//! Common FEC OTI (8 octets):
+//!   octets 0..5   F, 40-bit unsigned, network order (erratum 5548 cap)
+//!   octet  5      reserved, MUST be zero
+//!   octets 6..8   T, 16-bit unsigned, network order
+//!
+//! Scheme-Specific FEC OTI (4 octets):
+//!   octet  0 (8)  Z, 8-bit unsigned
+//!   octets 1..3 (9..11) N, 16-bit unsigned, network order
+//!   octet  3 (11) Al, 8-bit unsigned
 //! ```
 //!
 //! The transfer-length maximum follows erratum 5548: `Z` is an 8-bit
@@ -17,11 +20,21 @@
 
 use crate::error::{ParameterError, WireError};
 
+/// The IANA-assigned FEC Encoding ID for the `RaptorQ` Fully-Specified FEC
+/// scheme (RFC 6330 §3.3.1, §7).
+pub const FEC_ENCODING_ID: u8 = 6;
+
 /// The corrected maximum transfer length (erratum 5548).
 pub const MAX_TRANSFER_LENGTH: u64 = 942_574_504_275;
 
-/// The encoded OTI width in octets.
-pub const OTI_LEN: usize = 12;
+/// The encoded Common FEC OTI width in octets (RFC 6330 §3.3.2).
+pub const COMMON_OTI_LEN: usize = 8;
+
+/// The encoded Scheme-Specific FEC OTI width in octets (RFC 6330 §3.3.3).
+pub const SCHEME_SPECIFIC_OTI_LEN: usize = 4;
+
+/// The combined encoded OTI width in octets (`COMMON_OTI_LEN + SCHEME_SPECIFIC_OTI_LEN`).
+pub const OTI_LEN: usize = COMMON_OTI_LEN + SCHEME_SPECIFIC_OTI_LEN;
 
 /// Object transmission parameters (the OTI), validated on construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,12 +51,10 @@ impl Oti {
     ///
     /// # Errors
     ///
+    /// * [`WireError::FieldOutOfRange`] if `F` exceeds [`MAX_TRANSFER_LENGTH`];
     /// * [`ParameterError::InvalidGeometry`] unless `T`, `Z`, `N`, `Al` are
-    ///   positive, `T` is a multiple of `Al`, and
-    ///   `ceil(ceil(F/T)/Z) <= 56403`;
-    /// * [`WireError::FieldOutOfRange`] if `F` exceeds the corrected
-    ///   maximum. (Both error types can occur; parse paths surface
-    ///   [`WireError`] first.)
+    ///   positive, `T` is a multiple of `Al`, `N <= T / Al`, and (when
+    ///   `F > 0`) `Z <= ceil(F / T)` and `ceil(ceil(F / T) / Z) <= 56403`.
     pub fn new(
         transfer_length: u64,
         symbol_size: u16,
@@ -68,12 +79,24 @@ impl Oti {
                 reason: "T must be a multiple of Al",
             }));
         }
-        let kt = ceil_div(transfer_length, u64::from(symbol_size));
-        let per_block = ceil_div(kt, u64::from(source_blocks));
-        if per_block > u64::from(crate::parameters::MAX_K_PRIME) {
+        if u32::from(sub_blocks) > u32::from(symbol_size) / u32::from(alignment) {
             return Err(OtiError::Parameter(ParameterError::InvalidGeometry {
-                reason: "ceil(ceil(F/T)/Z) must be at most 56403",
+                reason: "N must not exceed T/Al",
             }));
+        }
+        if transfer_length > 0 {
+            let kt = ceil_div(transfer_length, u64::from(symbol_size));
+            if u64::from(source_blocks) > kt {
+                return Err(OtiError::Parameter(ParameterError::InvalidGeometry {
+                    reason: "Z must not exceed ceil(F/T)",
+                }));
+            }
+            let per_block = ceil_div(kt, u64::from(source_blocks));
+            if per_block > u64::from(crate::parameters::MAX_K_PRIME) {
+                return Err(OtiError::Parameter(ParameterError::InvalidGeometry {
+                    reason: "ceil(ceil(F/T)/Z) must be at most 56403",
+                }));
+            }
         }
         Ok(Self {
             transfer_length,
@@ -114,12 +137,19 @@ impl Oti {
         self.alignment
     }
 
-    /// Parses the 12-octet encoded OTI, rejecting a non-zero reserved
-    /// octet and every field violation.
+    /// Parses the 12-octet combined OTI prefix (8-octet Common OTI followed by
+    /// 4-octet Scheme-Specific OTI). Any trailing octets past byte 12 are
+    /// ignored. Enforces a strict zero check on the RFC 6330 §3.3.2 reserved
+    /// octet (`bytes[5]`).
+    ///
+    /// > **Security (RFC 6330 §6):** Authenticate out-of-band OTI before
+    /// > trusting it, and enforce an application-level cap on
+    /// > [`Self::transfer_length`] before allocating buffers (`MAX_TRANSFER_LENGTH`
+    /// > exceeds 942 GB).
     ///
     /// # Errors
     ///
-    /// [`OtiError::Wire`] on truncation, reserved-bit, or range violations;
+    /// [`OtiError::Wire`] on truncation, reserved-octet, or range violations;
     /// [`OtiError::Parameter`] on geometry violations.
     pub fn parse(bytes: &[u8]) -> Result<Self, OtiError> {
         if bytes.len() < OTI_LEN {
@@ -128,20 +158,45 @@ impl Oti {
                 got: bytes.len(),
             }));
         }
-        let transfer_length = (u64::from(bytes[0]) << 32)
-            | (u64::from(bytes[1]) << 24)
-            | (u64::from(bytes[2]) << 16)
-            | (u64::from(bytes[3]) << 8)
-            | u64::from(bytes[4]);
-        if bytes[5] != 0 {
-            return Err(OtiError::Wire(WireError::ReservedNotZero {
-                octet: bytes[5],
+        Self::parse_parts(&bytes[..COMMON_OTI_LEN], &bytes[COMMON_OTI_LEN..OTI_LEN])
+    }
+
+    /// Parses separate 8-octet Common FEC OTI (§3.3.2) and 4-octet
+    /// Scheme-Specific FEC OTI (§3.3.3) prefixes, as carried by protocols that
+    /// transport the two RFC 5052 elements in distinct fields. Enforces a
+    /// strict zero check on the reserved octet (`common[5]`).
+    ///
+    /// # Errors
+    ///
+    /// [`OtiError::Wire`] on truncation, reserved-octet, or range violations;
+    /// [`OtiError::Parameter`] on geometry violations.
+    pub fn parse_parts(common: &[u8], scheme_specific: &[u8]) -> Result<Self, OtiError> {
+        if common.len() < COMMON_OTI_LEN {
+            return Err(OtiError::Wire(WireError::Truncated {
+                needed: COMMON_OTI_LEN,
+                got: common.len(),
             }));
         }
-        let symbol_size = u16::from_be_bytes([bytes[6], bytes[7]]);
-        let source_blocks = bytes[8];
-        let sub_blocks = u16::from_be_bytes([bytes[9], bytes[10]]);
-        let alignment = bytes[11];
+        if scheme_specific.len() < SCHEME_SPECIFIC_OTI_LEN {
+            return Err(OtiError::Wire(WireError::Truncated {
+                needed: SCHEME_SPECIFIC_OTI_LEN,
+                got: scheme_specific.len(),
+            }));
+        }
+        let transfer_length = (u64::from(common[0]) << 32)
+            | (u64::from(common[1]) << 24)
+            | (u64::from(common[2]) << 16)
+            | (u64::from(common[3]) << 8)
+            | u64::from(common[4]);
+        if common[5] != 0 {
+            return Err(OtiError::Wire(WireError::ReservedNotZero {
+                octet: common[5],
+            }));
+        }
+        let symbol_size = u16::from_be_bytes([common[6], common[7]]);
+        let source_blocks = scheme_specific[0];
+        let sub_blocks = u16::from_be_bytes([scheme_specific[1], scheme_specific[2]]);
+        let alignment = scheme_specific[3];
         Self::new(
             transfer_length,
             symbol_size,
@@ -151,9 +206,9 @@ impl Oti {
         )
     }
 
-    /// Serializes into exactly the 12 wire octets, network order, reserved
-    /// octet zero. The inverse of [`Oti::parse`].
-    pub fn write_to(&self, out: &mut [u8; OTI_LEN]) {
+    /// Serializes the 8-octet Common FEC OTI (network order, reserved octet
+    /// zero).
+    pub fn write_common_to(&self, out: &mut [u8; COMMON_OTI_LEN]) {
         out[0] = (self.transfer_length >> 32) as u8;
         out[1] = (self.transfer_length >> 24) as u8;
         out[2] = (self.transfer_length >> 16) as u8;
@@ -161,19 +216,47 @@ impl Oti {
         out[4] = self.transfer_length as u8;
         out[5] = 0;
         out[6..8].copy_from_slice(&self.symbol_size.to_be_bytes());
-        out[8] = self.source_blocks;
-        out[9..11].copy_from_slice(&self.sub_blocks.to_be_bytes());
-        out[11] = self.alignment;
+    }
+
+    /// Serializes the 4-octet Scheme-Specific FEC OTI (network order).
+    pub fn write_scheme_specific_to(&self, out: &mut [u8; SCHEME_SPECIFIC_OTI_LEN]) {
+        out[0] = self.source_blocks;
+        out[1..3].copy_from_slice(&self.sub_blocks.to_be_bytes());
+        out[3] = self.alignment;
+    }
+
+    /// Serializes into exactly the 12 wire octets, network order, reserved
+    /// octet zero. The inverse of [`Oti::parse`].
+    pub fn write_to(&self, out: &mut [u8; OTI_LEN]) {
+        let mut common = [0u8; COMMON_OTI_LEN];
+        let mut specific = [0u8; SCHEME_SPECIFIC_OTI_LEN];
+        self.write_common_to(&mut common);
+        self.write_scheme_specific_to(&mut specific);
+        out[..COMMON_OTI_LEN].copy_from_slice(&common);
+        out[COMMON_OTI_LEN..].copy_from_slice(&specific);
     }
 }
 
 /// An OTI rejection: wire-shape or geometry, in that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OtiError {
     /// Malformed wire input.
     Wire(WireError),
     /// Well-formed but unusable parameters.
     Parameter(ParameterError),
+}
+
+impl From<WireError> for OtiError {
+    fn from(error: WireError) -> Self {
+        Self::Wire(error)
+    }
+}
+
+impl From<ParameterError> for OtiError {
+    fn from(error: ParameterError) -> Self {
+        Self::Parameter(error)
+    }
 }
 
 impl core::fmt::Display for OtiError {
@@ -185,8 +268,7 @@ impl core::fmt::Display for OtiError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for OtiError {}
+impl core::error::Error for OtiError {}
 
 /// Checked ceiling division; the divisor is validated positive by callers.
 pub(crate) fn ceil_div(dividend: u64, divisor: u64) -> u64 {
@@ -198,10 +280,11 @@ pub(crate) fn ceil_div(dividend: u64, divisor: u64) -> u64 {
 /// memory and payload constraints. Receivers must still accept every
 /// valid externally supplied OTI; this helper only chooses one.
 ///
-/// Inputs: `transfer_length` (F), `working_set` (WS, octets decodable in
-/// working memory), `max_payload` (P', a multiple of `alignment` (Al)),
-/// `alignment` (Al), and `sub_symbol_floor` (SS, the desired lower bound
-/// on sub-symbol size is `SS*Al`).
+/// Inputs: `transfer_length` (`F`), `working_set` (`WS`, octets decodable in
+/// working memory — realized when decoding one sub-block at a time per §4.4.3),
+/// `max_payload` (`P'`, a multiple of `alignment` (`Al`)), `alignment` (`Al`),
+/// and `sub_symbol_floor` (`SS`, the desired lower bound on sub-symbol size is
+/// `SS * Al`).
 ///
 /// # Errors
 ///
@@ -218,7 +301,6 @@ pub fn derive_oti(
     alignment: u8,
     sub_symbol_floor: u16,
 ) -> Result<Oti, OtiError> {
-    use crate::error::ParameterError;
     use crate::parameters::Parameters;
     let err =
         |reason: &'static str| OtiError::Parameter(ParameterError::InvalidDerivation { reason });
@@ -240,41 +322,29 @@ pub fn derive_oti(
     if t < sub {
         return Err(err("SS*Al exceeds P'"));
     }
-    let n_max = usize::try_from(t / sub).expect("bound by u16 inputs");
-    if n_max == 0 {
-        return Err(err("no sub-block count fits the payload"));
-    }
+    // `t >= sub >= 1` and `t <= u16::MAX`, so `1 <= n_max <= u16::MAX`.
+    let n_max = (t / sub) as u16;
     // KL(n): the maximum K' with K' <= WS / (Al * ceil(T / (Al*n))).
-    let kl = |n: u64| -> u64 {
-        let per = t.div_ceil(al * n);
-        let bound = working_set / (al * per);
-        let bound = bound.min(u64::from(u32::MAX));
-        u32::try_from(bound)
-            .ok()
-            .and_then(Parameters::largest_k_prime_at_most)
-            .map_or(0, u64::from)
+    let kl = |n: u16| -> u64 {
+        let per = t.div_ceil(al * u64::from(n));
+        let bound = (working_set / (al * per)).min(u64::from(u32::MAX)) as u32;
+        Parameters::largest_k_prime_at_most(bound).map_or(0, u64::from)
     };
-    let kl_max = kl(u64::try_from(n_max).expect("fits"));
+    let kl_max = kl(n_max);
     if kl_max == 0 {
         return Err(err("working set too small for any supported K'"));
     }
     let z = kt.div_ceil(kl_max);
+    let z_u8 = u8::try_from(z).map_err(|_| err("Z exceeds 255"))?;
     // N: the minimum n in 1..=N_max with ceil(Kt/Z) <= KL(n).
-    let mut chosen_n = u64::try_from(n_max).expect("fits");
-    for n in 1..=n_max as u64 {
-        if kt.div_ceil(z) <= kl(n) {
+    // `z = ceil(kt / kl(n_max))` guarantees `ceil(kt / z) <= kl(n_max)`.
+    let per_block = kt.div_ceil(z);
+    let mut chosen_n = n_max;
+    for n in 1..=n_max {
+        if per_block <= kl(n) {
             chosen_n = n;
             break;
         }
     }
-    if kt.div_ceil(z) > kl(chosen_n) {
-        return Err(err("no sub-block count satisfies the working set"));
-    }
-    Oti::new(
-        transfer_length,
-        max_payload,
-        u8::try_from(z).map_err(|_| err("Z exceeds 255"))?,
-        u16::try_from(chosen_n).map_err(|_| err("N exceeds 65535"))?,
-        alignment,
-    )
+    Oti::new(transfer_length, max_payload, z_u8, chosen_n, alignment)
 }

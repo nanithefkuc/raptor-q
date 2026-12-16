@@ -1,7 +1,7 @@
 //! The stateful source-block decoder (RFC 6330 §5.4, compliance §5.8).
 //!
 //! Every accepted symbol becomes one `G_ENC` row of a persistent
-//! `gfm::Hybrid` that already carries the pre-code rows and the zero
+//! `gfm::hybrid::Hybrid` that already carries the pre-code rows and the zero
 //! padding rows of ISIs `K..K'-1`, with the `P` PI columns `W..L`
 //! initially inactive. Rank deficiency is *status*: the decoder stays
 //! open and a later symbol can complete the same instance. Duplicated
@@ -11,7 +11,11 @@
 //!
 //! Accepted payloads live in one flat slab reserved to the `L` rows the
 //! solve can ever need, so steady-state ingest after construction
-//! allocates nothing until the caller pushes beyond `L` distinct symbols.
+//! allocates nothing until the caller pushes beyond `L` distinct symbols
+//! prior to completion. Once complete, all `L` intermediate symbols are
+//! uniquely determined and subsequent pushes are verified directly against
+//! the solved intermediates in `O(deg)` time with zero allocations and
+//! bounded memory.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -146,6 +150,8 @@ pub struct SourceBlockDecoder {
     values: Matrix<RfcField>,
     determined: Vec<bool>,
     scratch: [u32; 33],
+    /// Preallocated symbol buffer for zero-alloc post-completion verification.
+    verify_buf: Vec<u8>,
     rank: Option<usize>,
     decoded: Vec<u8>,
     complete: bool,
@@ -157,7 +163,7 @@ impl SourceBlockDecoder {
     ///
     /// # Errors
     ///
-    /// [`ParameterError`] on invalid `K` or zero symbol size.
+    /// [`ParameterError`] on invalid `K`, zero symbol size, or sizing overflow.
     pub fn new(k: u32, symbol_size: usize) -> Result<Self, ParameterError> {
         if symbol_size == 0 {
             return Err(ParameterError::InvalidGeometry {
@@ -166,9 +172,23 @@ impl SourceBlockDecoder {
         }
         let params = Parameters::for_k(k)?;
         let sym_len = symbol_size;
+        let rows_needed = usize::try_from(params.l).map_err(|_| ParameterError::Overflow {
+            what: "decoder storage",
+        })?;
+        // Validate output matrix and slab sizes BEFORE calling Hybrid::with_initial_inactive
+        // so oversized 32-bit geometries return a typed error instead of panicking.
+        let slab_bytes = rows_needed
+            .checked_mul(sym_len)
+            .ok_or(ParameterError::Overflow {
+                what: "decoder storage",
+            })?;
+        let values = Matrix::<RfcField>::zeros(rows_needed, sym_len).map_err(|_| {
+            ParameterError::Overflow {
+                what: "decoder storage",
+            }
+        })?;
         let initial: Vec<u32> = (params.w..params.l).collect();
-        let mut hybrid =
-            Hybrid::<RfcField>::with_initial_inactive(params.l as usize, sym_len, &initial);
+        let mut hybrid = Hybrid::<RfcField>::with_initial_inactive(rows_needed, sym_len, &initial);
         let zeros = vec![0u8; sym_len];
         constraints::push_precode(&params, sym_len, &mut hybrid, &zeros);
         // Padding symbols: known-zero extended source symbols, one G_ENC
@@ -177,23 +197,18 @@ impl SourceBlockDecoder {
         for isi in k..params.k_prime {
             constraints::push_symbol_row(&params, isi, &zeros, &mut hybrid, &mut scratch);
         }
-        let values = Matrix::<RfcField>::zeros(params.l as usize, sym_len).map_err(|_| {
-            ParameterError::Overflow {
-                what: "decoder storage",
-            }
-        })?;
-        let rows_needed = params.l as usize;
         Ok(Self {
             k,
             params,
             symbol_size,
             // Room for every slot the solve can ever need, at half load.
-            index: EsiIndex::with_capacity(rows_needed * 2),
-            slab: Vec::with_capacity(rows_needed.saturating_mul(sym_len)),
+            index: EsiIndex::with_capacity(rows_needed.saturating_mul(2)),
+            slab: Vec::with_capacity(slab_bytes),
             hybrid,
             values,
-            determined: vec![false; params.l as usize],
+            determined: vec![false; rows_needed],
             scratch,
+            verify_buf: zeros,
             rank: None,
             decoded: Vec::new(),
             complete: false,
@@ -206,7 +221,7 @@ impl SourceBlockDecoder {
         self.k
     }
 
-    /// Distinct ESIs accepted so far.
+    /// Distinct ESIs accepted into the equation system.
     #[must_use]
     pub fn received(&self) -> usize {
         self.index.count
@@ -229,14 +244,24 @@ impl SourceBlockDecoder {
     }
 
     /// Accepts one encoding symbol. Identical duplicates are idempotent;
-    /// conflicting duplicates are rejected. Once `received >= K` each new
-    /// distinct symbol triggers a solve attempt.
+    /// conflicting duplicates are rejected. Once `received >= K`, each new
+    /// distinct symbol triggers a solve attempt until full rank is reached.
+    ///
+    /// Once [`DecodeStatus::Complete`], any newly arriving ESI is verified
+    /// directly against the solved intermediate symbols in `O(deg)` time with
+    /// zero allocations and without growing decoder memory: consistent symbols
+    /// return `Ok(DecodeStatus::Complete)`, while any contradicting symbol is
+    /// rejected atomically with [`DecodeError::InconsistentSymbols`] without
+    /// discarding the already-recovered block.
     ///
     /// # Errors
     ///
-    /// [`DecodeError`] on wrong symbol size or conflicting duplicate data;
-    /// [`DecodeError::InconsistentSymbols`] when the system is provably
-    /// unsatisfiable.
+    /// [`DecodeError`] on wrong symbol size, conflicting duplicate data, or
+    /// algebraic inconsistency.
+    ///
+    /// # Panics
+    ///
+    /// Never: `enc_support` is non-empty for every valid `RaptorQ` tuple.
     pub fn push(
         &mut self,
         esi: EncodingSymbolId,
@@ -256,6 +281,21 @@ impl SourceBlockDecoder {
             }
             return Err(DecodeError::ConflictingSymbol { esi: value });
         }
+        if self.complete {
+            let isi = esi.to_internal(self.k, self.params.k_prime).get();
+            let t = tuple(&self.params, isi);
+            let support = enc_support(&self.params, &t, &mut self.scratch);
+            let (&first, rest) = support.split_first().expect("Enc support is non-empty");
+            self.verify_buf
+                .copy_from_slice(self.values.row(first as usize));
+            for &index in rest {
+                ops::add_assign::<RfcField>(&mut self.verify_buf, self.values.row(index as usize));
+            }
+            if self.verify_buf.as_slice() == symbol {
+                return Ok(DecodeStatus::Complete);
+            }
+            return Err(DecodeError::InconsistentSymbols);
+        }
         let slot = self.index.insert(value);
         self.slab.extend_from_slice(symbol);
         let start = slot as usize * self.symbol_size;
@@ -267,9 +307,6 @@ impl SourceBlockDecoder {
             &mut self.hybrid,
             &mut self.scratch,
         );
-        if self.complete {
-            return Ok(DecodeStatus::Complete);
-        }
         if self.index.count >= self.k as usize {
             self.attempt_solve()
         } else {
@@ -278,13 +315,12 @@ impl SourceBlockDecoder {
     }
 
     /// Forces a solve attempt regardless of the received count — including
-    /// after completion, where a re-solve re-verifies every retained
-    /// equation. A corrupted symbol that rode in after recovery surfaces
-    /// here as [`DecodeError::InconsistentSymbols`].
+    /// after completion, where a re-solve re-verifies every retained equation.
     ///
     /// # Errors
     ///
-    /// As [`Self::push`].
+    /// [`DecodeError::InconsistentSymbols`] if the retained equation system is
+    /// algebraically unsatisfiable.
     pub fn try_decode(&mut self) -> Result<DecodeStatus, DecodeError> {
         self.attempt_solve()
     }
@@ -303,13 +339,16 @@ impl SourceBlockDecoder {
     }
 
     fn attempt_solve(&mut self) -> Result<DecodeStatus, DecodeError> {
-        match self
+        let Ok(rank) = self
             .hybrid
             .solve_into(&mut self.values, &mut self.determined)
-        {
-            Ok(rank) => self.rank = Some(rank),
-            Err(_) => return Err(DecodeError::InconsistentSymbols),
-        }
+        else {
+            self.complete = false;
+            self.rank = None;
+            self.decoded.clear();
+            return Err(DecodeError::InconsistentSymbols);
+        };
+        self.rank = Some(rank);
         if self.rank != Some(self.params.l as usize) {
             return Ok(DecodeStatus::NeedMoreSymbols {
                 received: self.index.count,

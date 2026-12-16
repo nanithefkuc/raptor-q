@@ -2,7 +2,7 @@
 //! packet-facing.
 //!
 //! Each source block's symbols are materialized contiguously (gathering
-//! sub-symbols when `N > 1`, zero-padding the final symbol's coding
+//! sub-symbols when `N > 1`, zero-padding the final block's coding
 //! tail) and encoded by its own [`SourceBlockEncoder`]. Blocks are
 //! independent; callers choose SBNs, ESIs, and packetization.
 
@@ -26,9 +26,8 @@ impl ObjectEncoder {
     ///
     /// # Errors
     ///
-    /// [`ParameterError`] on invalid geometry or block counts;
-    /// [`EncodeError::InternalInvariant`] propagates only an
-    /// implementation defect.
+    /// [`ObjectEncodeError::Parameter`] on invalid geometry, mismatched object
+    /// length, or block sizing overflow.
     /// # Panics
     ///
     /// Never: failures are returned as errors.
@@ -51,30 +50,21 @@ impl ObjectEncoder {
             });
         }
         let mut blocks = Vec::with_capacity(z);
-        // Cumulative sub-symbol offsets, hoisted out of the per-symbol
-        // loops (`geometry_from_object` previously re-summed them per
-        // sub-block: O(N^2) per symbol).
-        let sub_offsets: Vec<usize> = {
-            let mut offsets = Vec::with_capacity(usize::from(oti.sub_blocks()));
-            let mut acc = 0;
-            for &size in geometry.sub_symbol_sizes() {
-                offsets.push(acc);
-                acc += size as usize;
-            }
-            offsets
-        };
-        // With one sub-block every symbol is contiguous inside the
-        // object, so each symbol copies straight into its slab slot —
-        // no gather scratch and no second hop. (One whole-block memcpy
-        // measured slower than per-symbol copies here: fresh-page
-        // faults interleave badly with the large-copy path.)
         let contiguous = oti.sub_blocks() == 1;
-        let mut scratch = if contiguous { Vec::new() } else { vec![0u8; t] };
-        for sbn in 0..u8::try_from(z).expect("Z fits u8 by OTI validation") {
+        for sbn in 0..oti.source_blocks() {
             let k = geometry.source_block_symbols(sbn) as usize;
-            let mut slab = vec![0u8; k * t];
+            let slab_len =
+                k.checked_mul(t)
+                    .ok_or(ObjectEncodeError::Parameter(ParameterError::Overflow {
+                        what: "block slab",
+                    }))?;
+            let mut slab = vec![0u8; slab_len];
+            let base = usize::try_from(geometry.source_block_offset(sbn)).map_err(|_| {
+                ObjectEncodeError::Parameter(ParameterError::Overflow {
+                    what: "source block offset",
+                })
+            })?;
             if contiguous {
-                let base = geometry.source_block_offset(sbn) as usize;
                 for m in 0..k {
                     let src = base + m * t;
                     let take = t.min(object.len().saturating_sub(src));
@@ -84,8 +74,14 @@ impl ObjectEncoder {
                 }
             } else {
                 for m in 0..k {
-                    geometry_from_object(&geometry, object, sbn, m, &sub_offsets, &mut scratch);
-                    geometry.scatter_symbol(&mut slab, m as u32, &scratch);
+                    geometry_from_object(
+                        &geometry,
+                        object,
+                        base,
+                        k,
+                        m,
+                        &mut slab[m * t..(m + 1) * t],
+                    );
                 }
             }
             let encoder = SourceBlockEncoder::new(k as u32, t, &slab)
@@ -105,71 +101,98 @@ impl ObjectEncoder {
     ///
     /// # Errors
     ///
-    /// [`EncodeError`] as [`crate::SourceBlockEncoder::encode_into`];
-    /// `sbn` past the last block is [`EncodeError::InternalInvariant`]-free
-    /// and reported as [`ParameterError`] through the object layer.
+    /// * [`ObjectEncodeError::Parameter`] if `sbn >= Z` or if the object is
+    ///   empty (`F == 0`);
+    /// * [`ObjectEncodeError::Encode`] on block-level encoding errors (such as
+    ///   [`EncodeError::WrongBufferSize`]).
     pub fn encode_into(
         &mut self,
         sbn: SourceBlockNumber,
         esi: EncodingSymbolId,
         out: &mut [u8],
-    ) -> Result<(), EncodeError> {
-        let block = self.blocks.get_mut(usize::from(sbn.get())).ok_or(
-            EncodeError::InvalidEncodingSymbolId {
-                value: u32::from(sbn.get()),
-                max: u32::from(self.geometry.oti().source_blocks() - 1),
-            },
-        )?;
-        block.encode_into(esi, out)
+    ) -> Result<(), ObjectEncodeError> {
+        if sbn.get() >= self.geometry.oti().source_blocks() {
+            return Err(ObjectEncodeError::Parameter(
+                ParameterError::InvalidGeometry {
+                    reason: "source block number out of range",
+                },
+            ));
+        }
+        if self.geometry.oti().transfer_length() == 0 {
+            return Err(ObjectEncodeError::Parameter(
+                ParameterError::InvalidGeometry {
+                    reason: "empty object has no symbols",
+                },
+            ));
+        }
+        self.blocks[usize::from(sbn.get())]
+            .encode_into(esi, out)
+            .map_err(ObjectEncodeError::Encode)
     }
 
     /// The symbol count `K` of source block `sbn`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sbn >= self.geometry().oti().source_blocks()`.
     #[must_use]
     pub fn source_block_symbols(&self, sbn: u8) -> u32 {
         self.geometry.source_block_symbols(sbn)
     }
 }
 
-/// Gathers symbol `m` of block `sbn` straight from the object bytes,
-/// zero-filling the coding tail of the final symbol. `sub_offsets[n]` is
-/// the byte offset of sub-block `n`'s sub-symbols within a block (the
-/// same for every block and symbol).
+/// Gathers symbol `m` of a block (at `base`, with `k` symbols) straight from
+/// the object bytes into `symbol`, explicitly zero-filling any coding-padding
+/// octets past `object.len()` (RFC 6330 §4.4.1.2).
 fn geometry_from_object(
     geometry: &Geometry,
     object: &[u8],
-    sbn: u8,
+    base: usize,
+    k: usize,
     m: usize,
-    sub_offsets: &[usize],
     symbol: &mut [u8],
 ) {
-    let oti = geometry.oti();
-    let k = geometry.source_block_symbols(sbn) as usize;
-    let base = geometry.source_block_offset(sbn) as usize;
     let mut written = 0;
     let sub_sizes = geometry.sub_symbol_sizes();
+    let sub_offsets = geometry.sub_symbol_offsets();
     for (n, &size) in sub_sizes.iter().enumerate() {
         let size = size as usize;
-        // Sub-block n starts at base + (offset of earlier sub-blocks)*K
-        // and its m-th sub-symbol is at + m*size.
-        let sub_start = sub_offsets[n] * k;
+        // Sub-block n starts at base + sub_offsets[n] * K and its m-th
+        // sub-symbol is at + m * size.
+        let sub_start = sub_offsets[n] as usize * k;
         let src = base + sub_start + m * size;
-        // Read what the object holds; the final symbol's tail stays zero.
         let take = size.min(object.len().saturating_sub(src));
         if take > 0 {
             symbol[written..written + take].copy_from_slice(&object[src..src + take]);
         }
+        if take < size {
+            symbol[written + take..written + size].fill(0);
+        }
         written += size;
     }
-    debug_assert_eq!(written, usize::from(oti.symbol_size()));
+    debug_assert_eq!(written, usize::from(geometry.oti().symbol_size()));
 }
 
 /// An object-level construction or encode failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectEncodeError {
-    /// Invalid transfer geometry.
+    /// Invalid transfer geometry or out-of-range block number.
     Parameter(ParameterError),
     /// A block-level encode failure.
     Encode(EncodeError),
+}
+
+impl From<ParameterError> for ObjectEncodeError {
+    fn from(error: ParameterError) -> Self {
+        Self::Parameter(error)
+    }
+}
+
+impl From<EncodeError> for ObjectEncodeError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
 }
 
 impl core::fmt::Display for ObjectEncodeError {
@@ -181,5 +204,4 @@ impl core::fmt::Display for ObjectEncodeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ObjectEncodeError {}
+impl core::error::Error for ObjectEncodeError {}

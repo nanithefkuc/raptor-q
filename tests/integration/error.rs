@@ -3,7 +3,7 @@
 
 use raptor_q::{
     DecodeError, EncodeError, MAX_TRANSFER_LENGTH, ObjectDecodeError, ObjectEncodeError, OtiError,
-    ParameterError, WireError,
+    ParameterError, SourceBlockNumber, WireError,
 };
 
 fn rendered<E: core::fmt::Display>(err: &E) -> String {
@@ -22,6 +22,12 @@ fn wire_error_display_reports_the_offending_values() {
                 max: MAX_TRANSFER_LENGTH,
             },
             &["transfer length F", "942574504276", "942574504275"],
+        ),
+        (
+            WireError::MalformedPacket {
+                reason: "packet mixes source and repair symbols",
+            },
+            &["malformed packet", "packet mixes source and repair symbols"],
         ),
     ];
     for (err, values) in cases {
@@ -164,4 +170,43 @@ fn wrapper_error_displays_delegate_to_the_wrapped_error() {
         rendered(&ObjectDecodeError::Decode(decode_inner)),
         rendered(&decode_inner)
     );
+    assert_eq!(rendered(&ObjectDecodeError::Wire(wire)), rendered(&wire));
+    let incomplete = ObjectDecodeError::Incomplete {
+        sbn: SourceBlockNumber::new(4),
+    };
+    assert!(rendered(&incomplete).contains("4"));
+}
+
+#[test]
+fn all_errors_implement_core_error_and_wrapper_from_conversions() {
+    fn assert_core_error<E: core::error::Error>(_: &E) {}
+
+    let wire = WireError::Truncated { needed: 4, got: 2 };
+    let param = ParameterError::Overflow { what: "slab" };
+    let enc = EncodeError::InternalInvariant;
+    let dec = DecodeError::InconsistentSymbols;
+
+    let oti_w: OtiError = wire.into();
+    let oti_p: OtiError = param.into();
+    let obj_enc_p: ObjectEncodeError = param.into();
+    let obj_enc_e: ObjectEncodeError = enc.into();
+    let obj_dec_w: ObjectDecodeError = wire.into();
+    let obj_dec_p: ObjectDecodeError = param.into();
+    let obj_dec_d: ObjectDecodeError = dec.into();
+
+    assert_eq!(oti_w, OtiError::Wire(wire));
+    assert_eq!(oti_p, OtiError::Parameter(param));
+    assert_eq!(obj_enc_p, ObjectEncodeError::Parameter(param));
+    assert_eq!(obj_enc_e, ObjectEncodeError::Encode(enc));
+    assert_eq!(obj_dec_w, ObjectDecodeError::Wire(wire));
+    assert_eq!(obj_dec_p, ObjectDecodeError::Parameter(param));
+    assert_eq!(obj_dec_d, ObjectDecodeError::Decode(dec));
+
+    assert_core_error(&wire);
+    assert_core_error(&param);
+    assert_core_error(&enc);
+    assert_core_error(&dec);
+    assert_core_error(&oti_w);
+    assert_core_error(&obj_enc_e);
+    assert_core_error(&obj_dec_d);
 }

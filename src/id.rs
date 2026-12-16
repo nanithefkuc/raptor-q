@@ -4,6 +4,8 @@
 //! `K'-K` padding symbols have an ISI and no ESI; a repair symbol's ISI is
 //! its ESI plus `K'-K`. The translation is checked and lives only here.
 
+use crate::parameters::MAX_K_PRIME;
+
 /// A source block number: 8-bit, blocks numbered consecutively from zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceBlockNumber(u8);
@@ -27,7 +29,7 @@ impl SourceBlockNumber {
 pub struct EncodingSymbolId(u32);
 
 impl EncodingSymbolId {
-    /// The exclusive upper bound of the ESI domain.
+    /// The inclusive maximum value of the 24-bit ESI domain (`2^24 - 1`).
     pub const MAX_VALUE: u32 = (1 << 24) - 1;
 
     /// Wraps a raw ESI if it fits the 24-bit domain.
@@ -51,8 +53,21 @@ impl EncodingSymbolId {
     ///
     /// Source symbols keep their identifier; repair ESI `X` becomes
     /// ISI `X + (k_prime - k)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `k == 0`, `k > k_prime`, or `k_prime > 56_403`.
     #[must_use]
     pub const fn to_internal(self, k: u32, k_prime: u32) -> InternalSymbolId {
+        assert!(k > 0, "EncodingSymbolId::to_internal: k must be positive");
+        assert!(
+            k <= k_prime,
+            "EncodingSymbolId::to_internal: k must not exceed k_prime"
+        );
+        assert!(
+            k_prime <= MAX_K_PRIME,
+            "EncodingSymbolId::to_internal: k_prime exceeds 56403"
+        );
         if self.0 < k {
             InternalSymbolId(self.0)
         } else {

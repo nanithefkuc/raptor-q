@@ -45,11 +45,11 @@ Every stable item has one canonical path at the crate root; no backend facts or
 
 | Surface | Canonical Items |
 | --- | --- |
-| Wire & OTI | `Oti`, `OTI_LEN`, `MAX_TRANSFER_LENGTH`, `OtiError`, `derive_oti`, `PayloadId`, `PAYLOAD_ID_LEN`, `Packet` |
+| Wire & OTI | `FEC_ENCODING_ID`, `COMMON_OTI_LEN`, `SCHEME_SPECIFIC_OTI_LEN`, `OTI_LEN`, `MAX_TRANSFER_LENGTH`, `Oti`, `OtiError`, `derive_oti`, `PayloadId`, `PAYLOAD_ID_LEN`, `Packet`, `PacketSymbols` |
 | Geometry & IDs | `Geometry`, `SourceBlockNumber`, `EncodingSymbolId`, `InternalSymbolId` |
 | Block codec | `SourceBlockEncoder`, `SourceBlockDecoder`, `DecodeStatus` |
 | Object codec | `ObjectEncoder`, `ObjectDecoder`, `ObjectEncodeError`, `ObjectDecodeError` |
-| Errors | `WireError`, `ParameterError`, `EncodeError`, `DecodeError` |
+| Errors | `WireError`, `ParameterError`, `EncodeError`, `DecodeError` (all `#[non_exhaustive]`, unconditional `core::error::Error`) |
 | `raptor_q::internals` | Feature-gated (`internals = []`), unstable: `V0..V3`, `TABLE_2`, `DEGREE_THRESHOLDS`, `MAX_K_PRIME`, `Parameters`, `is_prime`, `smallest_prime_at_least`, `rand`, `Tuple`, `deg`, `tuple`, `enc_support`, `constraints::{ldpc, hdpc}` |
 
 ## Error Classification (`A3`)
@@ -57,12 +57,12 @@ Every stable item has one canonical path at the crate root; no backend facts or
 | Condition | Mechanism |
 | --- | --- |
 | Field generator `alpha == 2` | `E1` (compile-time const assert) |
-| Truncated/malformed wire input, non-zero reserved OTI octet, `F > MAX_TRANSFER_LENGTH` | `E4` (`Result<_, WireError>` / `OtiError::Wire`) |
-| Invalid `K`, zero `T`/`Z`/`N`/`Al`, `T % Al != 0`, `K > 56403`, overflow, invalid derivation | `E4` (`Result<_, ParameterError>` / `OtiError::Parameter`) |
-| Wrong symbol buffer size, invalid SBN/ESI, internal invariant | `E4` (`Result<_, EncodeError>` / `ObjectEncodeError`) |
-| Wrong symbol size, conflicting duplicate ESI, algebraically inconsistent system | `E4` (`Result<_, DecodeError>` / `ObjectDecodeError`) |
+| Truncated/malformed wire input or §4.4.2 packet framing violation, non-zero reserved OTI octet, `F > MAX_TRANSFER_LENGTH`, invalid packet `T`/ESI | `E4` (`Result<_, WireError>` / `OtiError::Wire` / `ObjectDecodeError::Wire`) |
+| Invalid `K`, zero `T`/`Z`/`N`/`Al`, `T % Al != 0`, `N > T/Al`, `F > 0 && Z > Kt`, `K > 56403`, overflow, invalid derivation | `E4` (`Result<_, ParameterError>` / `OtiError::Parameter`) |
+| Wrong symbol buffer size, out-of-range SBN, empty object encode, internal invariant | `E4` (`Result<_, EncodeError>` / `ObjectEncodeError`) |
+| Wrong symbol size, conflicting duplicate ESI, algebraically inconsistent system, incomplete object write | `E4` (`Result<_, DecodeError>` / `ObjectDecodeError`) |
 | Rank deficiency (consistent, insufficient equations) | Status (`DecodeStatus::NeedMoreSymbols`), never an error |
-| Direct slab gather/scatter slice mismatch (`Geometry::{gather,scatter}_symbol`) | `E3` (runtime panic with context) |
+| Direct slab/geometry/ESI precondition violation (`Geometry::{source_block_*,sub_block_offset,gather_symbol,scatter_symbol}`, `EncodingSymbolId::to_internal`) | `E3` (runtime panic with context) |
 
 ## Domain Invariants & Wire Determinism (`X7`)
 

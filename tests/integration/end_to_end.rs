@@ -179,18 +179,67 @@ fn corrupted_repair_reports_inconsistency() {
         decoder.push(esi(esi_value), &out).unwrap();
         esi_value += 1;
     }
+    let received_at_completion = decoder.received();
     assert_eq!(decoder.source_block(), Some(&source[..]));
-    // A corrupted symbol riding in after recovery: its row is dependent
-    // on the now-full-rank basis, so a forced re-solve finds the
-    // contradiction. (An *independent* corrupted row would instead poison
-    // the output silently — FEC is not authentication.)
+    // A corrupted symbol riding in after completion is verified directly
+    // against the solved intermediates and rejected atomically without
+    // growing decoder memory or discarding the recovered source block.
     let mut corrupted = out;
     corrupted[0] ^= 0xFF;
-    decoder.push(esi(esi_value + 100), &corrupted).unwrap();
-    match decoder.try_decode() {
-        Err(DecodeError::InconsistentSymbols) => {}
-        other => panic!("expected inconsistency, got {other:?}"),
+    assert_eq!(
+        decoder.push(esi(esi_value + 100), &corrupted),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert!(decoder.is_complete());
+    assert_eq!(decoder.received(), received_at_completion);
+    assert_eq!(decoder.source_block(), Some(&source[..]));
+}
+
+#[test]
+fn pre_completion_inconsistent_system_reports_error_and_stays_incomplete() {
+    let (k, t) = (10u32, 4usize);
+    let source = noise(k as usize * t, 0xBAD0);
+    let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
+    let mut decoder = SourceBlockDecoder::new(k, t).unwrap();
+    let mut out = vec![0u8; t];
+    // Push K-1 valid source symbols, then corrupt a symbol whose equation
+    // contradicts the precode + received symbols once enough rows arrive.
+    for m in 0..k - 1 {
+        encoder.encode_into(esi(m), &mut out).unwrap();
+        decoder.push(esi(m), &out).unwrap();
     }
+    // For K=10, push the final source symbol plus a corrupted repair symbol
+    // via a fresh decoder where K-1 sources + 2 repairs (one corrupted) enter
+    // before solve: actually push K-1 sources, then find an inconsistent pair
+    // by corrupting a dependent repair before completion.
+    let mut dec2 = SourceBlockDecoder::new(1, 4).unwrap();
+    let mut enc2 = SourceBlockEncoder::new(1, 4, &[1, 2, 3, 4]).unwrap();
+    let mut dep_esi = None;
+    for x in 1..20_000u32 {
+        enc2.encode_into(esi(x), &mut out).unwrap();
+        if out == [0, 0, 0, 0] {
+            dep_esi = Some(x);
+            break;
+        }
+    }
+    let dep_esi = dep_esi.expect("K=1 admits a row dependent on precode+padding");
+    // A row linearly dependent on the homogeneous precode+padding rows must
+    // have RHS == 0; feeding non-zero bytes makes the system immediately
+    // inconsistent before completion!
+    assert_eq!(
+        dec2.push(esi(dep_esi), &[0xFF, 0, 0, 0]),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert!(!dec2.is_complete());
+    assert!(dec2.source_block().is_none());
+    // Forced re-solve also reports inconsistency cleanly.
+    assert_eq!(dec2.try_decode(), Err(DecodeError::InconsistentSymbols));
+    assert!(!dec2.is_complete());
+    assert!(dec2.source_block().is_none());
+    // Original decoder still completes cleanly with valid final source symbol.
+    encoder.encode_into(esi(k - 1), &mut out).unwrap();
+    assert_eq!(decoder.push(esi(k - 1), &out), Ok(DecodeStatus::Complete));
+    assert_eq!(decoder.source_block(), Some(&source[..]));
 }
 #[test]
 fn encoder_rejects_bad_geometry() {
@@ -225,7 +274,7 @@ fn decoder_rejects_bad_geometry_and_wrong_symbol_size() {
 }
 
 #[test]
-fn post_completion_ingest_keeps_accepting_distinct_symbols() {
+fn post_completion_verifies_new_symbols_with_bounded_memory() {
     let source = noise(2 * 8, 0x5EED);
     let mut encoder = SourceBlockEncoder::new(2, 8, &source).expect("encoder");
     let mut decoder = SourceBlockDecoder::new(2, 8).expect("decoder");
@@ -234,8 +283,6 @@ fn post_completion_ingest_keeps_accepting_distinct_symbols() {
         encoder.encode_into(esi(esi_value), &mut out).unwrap();
         decoder.push(esi(esi_value), &out).unwrap();
     }
-    // Repairs until complete, then far past the index's initial capacity:
-    // the open-addressed ESI table doubles rather than losing entries.
     let mut repair_esi = 2u32;
     while !decoder.is_complete() {
         encoder.encode_into(esi(repair_esi), &mut out).unwrap();
@@ -243,42 +290,397 @@ fn post_completion_ingest_keeps_accepting_distinct_symbols() {
         repair_esi += 1;
     }
     let received_at_completion = decoder.received();
-    // Repair ESIs chosen so their index cells collide (all share one
-    // golden-ratio cell mod 64): the open-addressed table must probe,
-    // double twice, and still resolve every entry.
-    let colliding: &[u32] = &[
-        48, 117, 176, 235, 304, 363, 422, 491, 550, 609, 678, 737, 796, 865, 924, 983, 1052, 1111,
-        1170, 1239, 1298, 1357, 1426, 1485, 1544, 1613, 1672, 1731, 1800, 1859, 1918, 2046, 2105,
-        2233, 2292, 2351, 2420, 2479, 2538, 2607, 2666, 2725, 2794, 2853, 2912, 2981, 3040, 3099,
-        3168, 3227, 3286, 3355, 3414, 3473, 3542, 3601, 3660, 3729, 3788, 3847, 3916, 3975, 4034,
-        4103, 4162, 4221, 4290, 4349, 4408, 4477, 4536, 4595,
-    ];
-    for &repair_esi in colliding {
-        encoder.encode_into(esi(repair_esi), &mut out).unwrap();
-        assert_eq!(
-            decoder.push(esi(repair_esi), &out),
-            Ok(DecodeStatus::Complete)
-        );
+    // Valid new post-completion symbols are verified directly against solved
+    // intermediates without growing `received()` or slab storage.
+    for extra in repair_esi..repair_esi + 100 {
+        encoder.encode_into(esi(extra), &mut out).unwrap();
+        assert_eq!(decoder.push(esi(extra), &out), Ok(DecodeStatus::Complete));
     }
-    assert_eq!(decoder.received(), received_at_completion + colliding.len());
-    // Every earlier ESI still resolves after the rehash: duplicates stay
-    // idempotent and conflicts stay detected.
-    let earlier_repair = colliding[0];
-    encoder.encode_into(esi(earlier_repair), &mut out).unwrap();
-    assert_eq!(
-        decoder.push(esi(earlier_repair), &out),
-        Ok(DecodeStatus::Complete)
-    );
-    assert_eq!(decoder.received(), received_at_completion + colliding.len());
-    let mut flipped = out;
+    assert_eq!(decoder.received(), received_at_completion);
+    // Pre-completion indexed ESIs still detect exact duplicates and conflicts.
+    encoder.encode_into(esi(0), &mut out).unwrap();
+    assert_eq!(decoder.push(esi(0), &out), Ok(DecodeStatus::Complete));
+    let mut flipped = out.clone();
     flipped[0] ^= 0xFF;
     assert_eq!(
-        decoder.push(esi(earlier_repair), &flipped),
-        Err(DecodeError::ConflictingSymbol {
-            esi: earlier_repair
-        })
+        decoder.push(esi(0), &flipped),
+        Err(DecodeError::ConflictingSymbol { esi: 0 })
     );
+    // A corrupted *new* post-completion ESI is rejected as inconsistent while
+    // preserving the already-recovered block.
+    encoder
+        .encode_into(esi(repair_esi + 500), &mut out)
+        .unwrap();
+    out[0] ^= 0x55;
+    assert_eq!(
+        decoder.push(esi(repair_esi + 500), &out),
+        Err(DecodeError::InconsistentSymbols)
+    );
+    assert_eq!(decoder.received(), received_at_completion);
     assert_eq!(decoder.source_block(), Some(source.as_slice()));
+}
+
+/// Exercises `EsiIndex::grow()` pre-completion by feeding >32 distinct ESIs
+/// whose `Enc` rows are linearly dependent on the precode+padding rows of a
+/// `K = 1` (`L = 27`) block, forcing the open-addressed table to double from
+/// 64 to 128 slots before completion and verifying lookup across the rehash.
+#[test]
+fn pre_completion_esi_index_grows_and_rehashes() {
+    let source = [0x42u8, 0x13, 0x37, 0x99];
+    let mut encoder = SourceBlockEncoder::new(1, 4, &source).expect("encoder");
+    let mut decoder = SourceBlockDecoder::new(1, 4).expect("decoder");
+    let mut out = [0u8; 4];
+
+    // For K = 1, the 26 homogeneous precode+padding rows have a 1-D kernel
+    // spanned by the unique intermediate vector for any non-zero source.
+    // Every repair ESI whose encoded output is all zeros lies in that row
+    // space and keeps rank == 26 < L == 27.
+    let mut dependent = Vec::new();
+    for x in 1..40_000u32 {
+        encoder.encode_into(esi(x), &mut out).unwrap();
+        if out == [0, 0, 0, 0] {
+            dependent.push(x);
+            if dependent.len() == 40 {
+                break;
+            }
+        }
+    }
+    assert_eq!(dependent.len(), 40, "expected >=40 dependent ESIs for K=1");
+    for &x in &dependent {
+        let status = decoder.push(esi(x), &[0, 0, 0, 0]).unwrap();
+        assert!(
+            matches!(status, DecodeStatus::NeedMoreSymbols { rank: Some(26), .. }),
+            "unexpected status for dependent ESI {x}: {status:?}"
+        );
+    }
+    assert_eq!(decoder.received(), 40);
+    assert!(!decoder.is_complete());
+
+    // After rehashing (64 -> 128), every earlier ESI still resolves cleanly.
+    assert!(matches!(
+        decoder.push(esi(dependent[0]), &[0, 0, 0, 0]),
+        Ok(DecodeStatus::NeedMoreSymbols { received: 40, .. })
+    ));
+    assert_eq!(
+        decoder.push(esi(dependent[0]), &[1, 0, 0, 0]),
+        Err(DecodeError::ConflictingSymbol { esi: dependent[0] })
+    );
+
+    // One independent symbol completes the block.
+    assert_eq!(decoder.push(esi(0), &source), Ok(DecodeStatus::Complete));
+    assert_eq!(decoder.source_block(), Some(&source[..]));
+}
+
+#[test]
+fn wchannel_packet_loss_reordering_duplication_and_burst_recovery() {
+    use raptor_q::{
+        Geometry, ObjectDecoder, ObjectEncoder, Oti, Packet, PayloadId, SourceBlockNumber,
+    };
+    use wchannel::packet::{DeliveryParams, DeliveryQueue, LossModel, PacketGeParams};
+    use wchannel::rng::Seed;
+
+    let scenarios: &[(&str, DeliveryParams)] = &[
+        (
+            "independent_drop_jitter_dup",
+            DeliveryParams {
+                loss: LossModel::independent(0.25).unwrap(),
+                base_delay: 10.0,
+                jitter: 8.0,
+                dup_prob: 0.20,
+                dup_max_extra: 2,
+                ..Default::default()
+            },
+        ),
+        (
+            "gilbert_elliott_burst",
+            DeliveryParams {
+                loss: LossModel::gilbert_elliott(PacketGeParams {
+                    pi_bad: 0.20,
+                    mean_bad_len: 4.0,
+                    loss_good: 0.02,
+                    loss_bad: 0.85,
+                })
+                .unwrap(),
+                base_delay: 5.0,
+                jitter: 4.0,
+                dup_prob: 0.10,
+                dup_max_extra: 1,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    let object = noise(4_113, 0xCA05_E11E);
+    let oti = Oti::new(object.len() as u64, 32, 3, 2, 4).unwrap();
+    let geo = Geometry::new(oti).unwrap();
+
+    for (idx, (name, params)) in scenarios.iter().enumerate() {
+        let mut encoder = ObjectEncoder::new(geo.clone(), &object).unwrap();
+        let mut decoder = ObjectDecoder::new(geo.clone()).unwrap();
+        let mut queue: DeliveryQueue<Vec<u8>> = DeliveryQueue::new(
+            Seed::new(0x5241_5054_4F52_0000 + idx as u64).stream(1),
+            *params,
+        )
+        .unwrap();
+
+        let mut sym = vec![0u8; usize::from(oti.symbol_size())];
+        let mut t_send = 0.0f64;
+        for sbn in 0..oti.source_blocks() {
+            let k = geo.source_block_symbols(sbn);
+            let total_to_send = k * 3 + 16;
+            for x in 0..total_to_send {
+                let sbn_id = SourceBlockNumber::new(sbn);
+                let sym_esi = esi(x);
+                encoder.encode_into(sbn_id, sym_esi, &mut sym).unwrap();
+                let mut wire = Vec::with_capacity(4 + sym.len());
+                let mut pid = [0u8; 4];
+                PayloadId::new(sbn_id, sym_esi).write_to(&mut pid);
+                wire.extend_from_slice(&pid);
+                // Omit padding on the final source symbol when padded (RFC 6330 §4.4.2).
+                let emit_len = geo.unpadded_symbol_len(sbn_id, sym_esi).unwrap();
+                wire.extend_from_slice(&sym[..emit_len]);
+                queue.submit(wire, t_send).unwrap();
+                t_send += 1.0;
+            }
+        }
+
+        queue
+            .drain_all(|arrival| {
+                let raw = arrival.payload.as_slice();
+                let pid = PayloadId::parse(raw).unwrap();
+                let pkt = Packet::new(pid, usize::from(oti.symbol_size()), &raw[4..]).unwrap();
+                decoder.push_packet(pkt).unwrap();
+            })
+            .unwrap();
+
+        assert!(decoder.is_complete(), "scenario {name} did not complete");
+        let mut recovered = vec![0u8; object.len()];
+        decoder.write_object_into(&mut recovered).unwrap();
+        assert_eq!(recovered, object, "scenario {name} mismatch");
+    }
+}
+
+/// RFC 6330 §5.8 empirical compliance check using deterministic `wchannel`
+/// random 24-bit ESIs: checks failure rates at overhead `0`, `1`, and `2`.
+#[test]
+fn section_5_8_random_esi_overhead_compliance() {
+    use core::num::NonZeroU64;
+    use wchannel::rng::{Domain, Seed};
+
+    let bound = NonZeroU64::new(u64::from(EncodingSymbolId::MAX_VALUE) + 1).unwrap();
+    let trials = 60usize;
+    let t = 4usize;
+
+    for &(k, seed_tag) in &[(10u32, 1u64), (50u32, 2u64), (100u32, 3u64)] {
+        let source = noise(k as usize * t, 0x5800 ^ u64::from(k));
+        let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
+        let mut rng = Seed::new(0x0000_0508_6330_0000 + seed_tag)
+            .stream(u64::from(k))
+            .rng(Domain::PatternSupport);
+
+        let mut fail_0 = 0usize;
+        let mut fail_1 = 0usize;
+        let mut fail_2 = 0usize;
+        let mut sym = vec![0u8; t];
+        let mut chosen = Vec::with_capacity(k as usize + 2);
+
+        for _ in 0..trials {
+            chosen.clear();
+            while chosen.len() < k as usize + 2 {
+                let candidate = rng.below_u64(bound) as u32;
+                if !chosen.contains(&candidate) {
+                    chosen.push(candidate);
+                }
+            }
+            let mut decoder = SourceBlockDecoder::new(k, t).unwrap();
+            for &x in &chosen[..k as usize] {
+                encoder.encode_into(esi(x), &mut sym).unwrap();
+                decoder.push(esi(x), &sym).unwrap();
+            }
+            if !decoder.is_complete() {
+                fail_0 += 1;
+                encoder
+                    .encode_into(esi(chosen[k as usize]), &mut sym)
+                    .unwrap();
+                decoder.push(esi(chosen[k as usize]), &sym).unwrap();
+                if !decoder.is_complete() {
+                    fail_1 += 1;
+                    encoder
+                        .encode_into(esi(chosen[k as usize + 1]), &mut sym)
+                        .unwrap();
+                    decoder.push(esi(chosen[k as usize + 1]), &sym).unwrap();
+                    if !decoder.is_complete() {
+                        fail_2 += 1;
+                    }
+                }
+            }
+            if decoder.is_complete() {
+                assert_eq!(decoder.source_block(), Some(&source[..]));
+            }
+        }
+
+        // RFC 6330 §5.8 targets: P(fail | K) <= 1e-2, P(fail | K+1) <= 1e-4,
+        // P(fail | K+2) <= 1e-6. Over 60 deterministic trials we allow small
+        // sampling slack at +0 and require zero failures at +2.
+        assert!(
+            fail_0 <= 4,
+            "K={k}: too many +0 failures ({fail_0}/{trials})"
+        );
+        assert!(
+            fail_1 <= 1,
+            "K={k}: too many +1 failures ({fail_1}/{trials})"
+        );
+        assert_eq!(
+            fail_2, 0,
+            "K={k}: unexpected +2 failure ({fail_2}/{trials})"
+        );
+    }
+}
+
+/// Bidirectional wire-level interoperability tests against `cberner/raptorq`.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn cross_interop_matches_raptorq_crate_bidirectionally() {
+    use raptor_q::{
+        Geometry, OTI_LEN, ObjectDecoder, ObjectEncoder, Oti, PAYLOAD_ID_LEN, Packet, PayloadId,
+        SourceBlockNumber,
+    };
+
+    // 1. OTI and PayloadId wire serialization parity.
+    let oti_cases: &[(u64, u16, u8, u16, u8)] = &[
+        (1000, 16, 1, 1, 1),
+        (1001, 16, 1, 1, 1),
+        (500, 16, 3, 1, 4),
+        (13, 8, 1, 2, 4),
+        (9, 8, 1, 2, 4),
+        (505, 10, 7, 3, 1),
+        (999, 24, 3, 4, 4),
+    ];
+
+    for &(f, t, z, n, al) in oti_cases {
+        let our_oti = Oti::new(f, t, z, n, al).unwrap();
+        let ref_oti = raptorq::ObjectTransmissionInformation::new(f, t, z, n, al);
+        let mut our_bytes = [0u8; OTI_LEN];
+        our_oti.write_to(&mut our_bytes);
+        assert_eq!(
+            our_bytes,
+            ref_oti.serialize(),
+            "OTI wire mismatch ({f},{t},{z},{n},{al})"
+        );
+
+        let object = noise(f as usize, 0x1A7E_0000 ^ f ^ u64::from(n));
+        let geo = Geometry::new(our_oti).unwrap();
+        let mut our_enc = ObjectEncoder::new(geo.clone(), &object).unwrap();
+        let ref_enc = raptorq::Encoder::new(&object, ref_oti);
+
+        // 1a. Verify PayloadId bytes and exact byte-for-byte source + repair
+        //     equality, AND cross-decode in both directions.
+        let mut ref_dec = raptorq::Decoder::new(ref_oti);
+        let mut our_dec = ObjectDecoder::new(geo.clone()).unwrap();
+        let mut sym = vec![0u8; usize::from(t)];
+
+        for (sbn_idx, ref_block_enc) in ref_enc.get_block_encoders().iter().enumerate() {
+            let sbn = sbn_idx as u8;
+            let k = geo.source_block_symbols(sbn);
+
+            // Check PayloadId serialization and repair symbol byte equality.
+            let ref_sources = ref_block_enc.source_packets();
+            let ref_repairs = ref_block_enc.repair_packets(0, k + 4);
+            assert_eq!(ref_sources.len(), k as usize);
+
+            // Note: raptorq 2.0.2 pads source blocks before sub-block gather.
+            // Check exact symbol match for source symbols and repairs.
+            for pkt in &ref_sources {
+                let mut our_pid = [0u8; PAYLOAD_ID_LEN];
+                PayloadId::new(
+                    SourceBlockNumber::new(pkt.payload_id().source_block_number()),
+                    esi(pkt.payload_id().encoding_symbol_id()),
+                )
+                .write_to(&mut our_pid);
+                assert_eq!(our_pid, pkt.payload_id().serialize());
+
+                our_enc
+                    .encode_into(
+                        SourceBlockNumber::new(sbn),
+                        esi(pkt.payload_id().encoding_symbol_id()),
+                        &mut sym,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    sym.as_slice(),
+                    pkt.data(),
+                    "source mismatch f={f} t={t} z={z} n={n} al={al} sbn={sbn} esi={}",
+                    pkt.payload_id().encoding_symbol_id()
+                );
+            }
+
+            // Direction A: raptorq repairs -> our ObjectDecoder::push_packet
+            // (repair-only recovery proves algebraic equivalence!).
+            for pkt in &ref_repairs {
+                let raw = pkt.serialize();
+                let pid = PayloadId::parse(&raw).unwrap();
+                let our_pkt = Packet::new(pid, usize::from(t), &raw[4..]).unwrap();
+                our_dec.push_packet(our_pkt).unwrap();
+
+                our_enc
+                    .encode_into(pid.source_block(), pid.encoding_symbol_id(), &mut sym)
+                    .unwrap();
+                assert_eq!(
+                    sym.as_slice(),
+                    pkt.data(),
+                    "repair mismatch f={f} t={t} z={z} n={n} al={al} sbn={sbn} esi={}",
+                    pid.encoding_symbol_id().get()
+                );
+            }
+
+            // Direction B: our repairs -> raptorq::Decoder
+            for r in 0..(k + 4) {
+                let repair_esi = k + r;
+                our_enc
+                    .encode_into(SourceBlockNumber::new(sbn), esi(repair_esi), &mut sym)
+                    .unwrap();
+                let ref_pkt = raptorq::EncodingPacket::new(
+                    raptorq::PayloadId::new(sbn, repair_esi),
+                    sym.clone(),
+                );
+                let _ = ref_dec.decode(ref_pkt);
+            }
+        }
+
+        assert!(our_dec.is_complete());
+        let mut our_out = vec![0u8; f as usize];
+        our_dec.write_object_into(&mut our_out).unwrap();
+        assert_eq!(
+            our_out, object,
+            "raptorq -> raptor-q decode mismatch ({f},{t},{z},{n},{al})"
+        );
+        assert_eq!(
+            ref_dec.get_result().as_deref(),
+            Some(object.as_slice()),
+            "raptor-q -> raptorq decode mismatch ({f},{t},{z},{n},{al})"
+        );
+    }
+
+    // 2. High-ESI & larger-K repair parity (K = 1, 10, 11, 100, 1000).
+    for &k in &[1u32, 10, 11, 100, 1000] {
+        let t = 8u16;
+        let f = u64::from(k) * u64::from(t);
+        let object = noise(f as usize, 0x9999_0000 ^ u64::from(k));
+        let ref_oti = raptorq::ObjectTransmissionInformation::new(f, t, 1, 1, 1);
+        let ref_enc = raptorq::Encoder::new(&object, ref_oti);
+        let mut our_enc = SourceBlockEncoder::new(k, usize::from(t), &object).unwrap();
+        let mut sym = vec![0u8; usize::from(t)];
+
+        // Test both low repair offsets and high 24-bit repair ESIs near 0xFF_F000.
+        for &offset in &[0u32, 1, 7, 0x00FF_E000 - k] {
+            let ref_pkts = ref_enc.get_block_encoders()[0].repair_packets(offset, 2);
+            for pkt in ref_pkts {
+                let id = pkt.payload_id().encoding_symbol_id();
+                our_enc.encode_into(esi(id), &mut sym).unwrap();
+                assert_eq!(sym.as_slice(), pkt.data(), "K={k} high-ESI={id}");
+            }
+        }
+    }
 }
 
 #[test]

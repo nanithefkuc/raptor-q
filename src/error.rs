@@ -7,10 +7,13 @@
 
 use core::fmt;
 
-/// Rejected wire input: truncated, reserved bits set, field out of range.
+/// Rejected wire input: truncated, reserved bits set, malformed packet
+/// framing, or field out of range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WireError {
-    /// The buffer is shorter than the fixed field it must carry.
+    /// The buffer is shorter than the fixed field or symbol payload it must
+    /// carry.
     Truncated {
         /// Bytes the field needs.
         needed: usize,
@@ -31,6 +34,12 @@ pub enum WireError {
         /// The inclusive maximum.
         max: u64,
     },
+    /// An encoding packet violates RFC 6330 §4.4.2 framing rules (such as
+    /// mixing source and repair symbols or carrying an illegal short tail).
+    MalformedPacket {
+        /// Which framing rule failed.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for WireError {
@@ -45,12 +54,14 @@ impl fmt::Display for WireError {
             Self::FieldOutOfRange { field, value, max } => {
                 write!(f, "{field} {value} out of range, max {max}")
             }
+            Self::MalformedPacket { reason } => write!(f, "malformed packet: {reason}"),
         }
     }
 }
 
 /// A transport parameter combination the scheme cannot express.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParameterError {
     /// `K` exceeds the largest supported `K'`.
     UnsupportedK {
@@ -90,6 +101,7 @@ impl fmt::Display for ParameterError {
 
 /// The encoder rejected a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// The output buffer is not exactly one symbol.
     WrongBufferSize {
@@ -128,6 +140,7 @@ impl fmt::Display for EncodeError {
 
 /// The decoder rejected a symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The symbol is not `T` octets.
     WrongSymbolSize {
@@ -175,11 +188,7 @@ impl fmt::Display for DecodeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for WireError {}
-#[cfg(feature = "std")]
-impl std::error::Error for ParameterError {}
-#[cfg(feature = "std")]
-impl std::error::Error for EncodeError {}
-#[cfg(feature = "std")]
-impl std::error::Error for DecodeError {}
+impl core::error::Error for WireError {}
+impl core::error::Error for ParameterError {}
+impl core::error::Error for EncodeError {}
+impl core::error::Error for DecodeError {}

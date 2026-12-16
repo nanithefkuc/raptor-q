@@ -11,8 +11,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::ParameterError;
-use crate::oti::Oti;
-use crate::oti::ceil_div;
+use crate::id::{EncodingSymbolId, SourceBlockNumber};
+use crate::oti::{Oti, ceil_div};
 use crate::parameters::MAX_K_PRIME;
 
 /// The `(IL, IS, JL, JS)` partition of `I` into `J` parts.
@@ -52,7 +52,9 @@ pub struct Geometry {
     blocks: Split,
     /// Sub-symbol size of each sub-block in octets.
     sub_sizes: Vec<u32>,
-    /// `Kt*T - F`: zero octets appended to the last symbol for coding.
+    /// Cumulative byte offsets of each sub-block's sub-symbols within a symbol.
+    sub_offsets: Vec<u32>,
+    /// `Kt*T - F`: zero octets appended to the last block for coding.
     padding: u64,
 }
 
@@ -61,22 +63,35 @@ impl Geometry {
     ///
     /// # Errors
     ///
-    /// [`ParameterError::InvalidGeometry`] if any block still exceeds the
-    /// maximum supported symbol count (a re-check of what `Oti::new`
-    /// validated, kept for direct construction paths).
+    /// [`ParameterError::InvalidGeometry`] if the OTI geometry violates any
+    /// RFC 6330 partitioning bound; [`ParameterError::Overflow`] on sizing
+    /// overflow.
     pub fn new(oti: Oti) -> Result<Self, ParameterError> {
         let transfer_length = oti.transfer_length();
         let symbol_size = u64::from(oti.symbol_size());
         let kt = ceil_div(transfer_length, symbol_size);
         let blocks = partition(kt, u64::from(oti.source_blocks()));
+        if transfer_length > 0 && blocks.small == 0 {
+            return Err(ParameterError::InvalidGeometry {
+                reason: "Z must not exceed ceil(F/T)",
+            });
+        }
         if blocks.large > u64::from(MAX_K_PRIME) {
             return Err(ParameterError::InvalidGeometry {
                 reason: "a source block exceeds 56403 symbols",
             });
         }
         let units = symbol_size / u64::from(oti.alignment());
+        if u64::from(oti.sub_blocks()) > units {
+            return Err(ParameterError::InvalidGeometry {
+                reason: "N must not exceed T/Al",
+            });
+        }
         let subs = partition(units, u64::from(oti.sub_blocks()));
-        let mut sub_sizes = vec![0u32; oti.sub_blocks() as usize];
+        let n_sub = usize::from(oti.sub_blocks());
+        let mut sub_sizes = vec![0u32; n_sub];
+        let mut sub_offsets = Vec::with_capacity(n_sub);
+        let mut acc = 0u32;
         for (n, size_slot) in sub_sizes.iter_mut().enumerate() {
             let units_n = if (n as u64) < subs.large_count {
                 subs.large
@@ -89,13 +104,12 @@ impl Geometry {
                 }
             })?;
             *size_slot = size;
+            sub_offsets.push(acc);
+            acc += size;
         }
         // The sub-block units sum to T/Al by construction of Partition,
         // so the octet sizes must close exactly at T.
-        debug_assert_eq!(
-            sub_sizes.iter().map(|&s| u64::from(s)).sum::<u64>(),
-            symbol_size
-        );
+        debug_assert_eq!(u64::from(acc), symbol_size);
         let padding = kt
             .checked_mul(symbol_size)
             .and_then(|padded| padded.checked_sub(transfer_length))
@@ -107,6 +121,7 @@ impl Geometry {
             kt,
             blocks,
             sub_sizes,
+            sub_offsets,
             padding,
         })
     }
@@ -127,25 +142,34 @@ impl Geometry {
     ///
     /// # Panics
     ///
-    /// Panics only through the internal block-size bound, which OTI
-    /// validation keeps inside `u32`.
+    /// Panics if `sbn >= self.oti().source_blocks()`.
     #[must_use]
     pub fn source_block_symbols(&self, sbn: u8) -> u32 {
-        debug_assert!(
-            u64::from(sbn) < self.blocks.large_count + self.blocks.small_count,
-            "source block number out of range"
+        assert!(
+            sbn < self.oti.source_blocks(),
+            "Geometry::source_block_symbols: sbn {sbn} out of range for Z = {}",
+            self.oti.source_blocks()
         );
         let sbn = u64::from(sbn);
         if sbn < self.blocks.large_count {
-            u32::try_from(self.blocks.large).expect("block size fits u32 by validation")
+            self.blocks.large as u32
         } else {
-            u32::try_from(self.blocks.small).expect("block size fits u32 by validation")
+            self.blocks.small as u32
         }
     }
 
     /// The byte offset of source block `sbn` in the object.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sbn >= self.oti().source_blocks()`.
     #[must_use]
     pub fn source_block_offset(&self, sbn: u8) -> u64 {
+        assert!(
+            sbn < self.oti.source_blocks(),
+            "Geometry::source_block_offset: sbn {sbn} out of range for Z = {}",
+            self.oti.source_blocks()
+        );
         let sbn = u64::from(sbn);
         let symbol_size = u64::from(self.oti.symbol_size());
         if sbn < self.blocks.large_count {
@@ -156,10 +180,69 @@ impl Geometry {
         }
     }
 
-    /// Coding-only zero padding appended to the last symbol (`Kt*T - F`).
+    /// The byte offset of sub-block `sub_block` within the object for source
+    /// block `sbn` (RFC 6330 §4.4.1.2, §4.4.3).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sbn >= self.oti().source_blocks()` or
+    /// `sub_block >= self.oti().sub_blocks()`.
+    #[must_use]
+    pub fn sub_block_offset(&self, sbn: u8, sub_block: u16) -> u64 {
+        assert!(
+            sub_block < self.oti.sub_blocks(),
+            "Geometry::sub_block_offset: sub_block {sub_block} out of range for N = {}",
+            self.oti.sub_blocks()
+        );
+        let base = self.source_block_offset(sbn);
+        let k = u64::from(self.source_block_symbols(sbn));
+        base + u64::from(self.sub_offsets[usize::from(sub_block)]) * k
+    }
+
+    /// Coding-only zero padding appended to the last block (`Kt*T - F`).
     #[must_use]
     pub const fn padding(&self) -> u64 {
         self.padding
+    }
+
+    /// The number of unpadded object octets carried by encoding symbol
+    /// `(sbn, esi)` under RFC 6330 §4.4.2, or `None` if `sbn >= Z` or `F == 0`.
+    ///
+    /// Repair symbols (`esi >= K`), symbols in blocks `sbn < Z - 1`, and
+    /// symbols of unpadded objects always have length `T`. For a source symbol
+    /// in the last source block (`sbn == Z - 1`, `esi < K`) of a padded object,
+    /// any coding-padding octets always form a contiguous trailing suffix, and
+    /// this returns the exact unpadded prefix length in `1..=T`.
+    #[must_use]
+    pub fn unpadded_symbol_len(
+        &self,
+        sbn: SourceBlockNumber,
+        esi: EncodingSymbolId,
+    ) -> Option<usize> {
+        let z = self.oti.source_blocks();
+        if sbn.get() >= z || self.oti.transfer_length() == 0 {
+            return None;
+        }
+        let t = usize::from(self.oti.symbol_size());
+        let k = self.source_block_symbols(sbn.get());
+        if self.padding == 0 || sbn.get() + 1 < z || esi.get() >= k {
+            return Some(t);
+        }
+        let f = self.oti.transfer_length();
+        let base = self.source_block_offset(sbn.get());
+        let m = u64::from(esi.get());
+        let k64 = u64::from(k);
+        let mut unpadded = 0usize;
+        for (n, &size) in self.sub_sizes.iter().enumerate() {
+            let size64 = u64::from(size);
+            let src = base + u64::from(self.sub_offsets[n]) * k64 + m * size64;
+            let take = size64.min(f.saturating_sub(src)) as usize;
+            unpadded += take;
+            if take < size as usize {
+                break;
+            }
+        }
+        Some(unpadded)
     }
 
     /// Copies symbol `index` out of a block slab of `K` contiguous
@@ -171,8 +254,14 @@ impl Geometry {
     pub fn gather_symbol(&self, slab: &[u8], index: u32, symbol: &mut [u8]) {
         let t = usize::from(self.oti.symbol_size());
         assert_eq!(symbol.len(), t, "symbol size");
-        let start = index as usize * t;
-        symbol.copy_from_slice(&slab[start..start + t]);
+        let start = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_mul(t))
+            .expect("Geometry::gather_symbol: slot offset overflow");
+        let end = start
+            .checked_add(t)
+            .expect("Geometry::gather_symbol: slot end overflow");
+        symbol.copy_from_slice(&slab[start..end]);
     }
 
     /// Writes a contiguous `T`-octet symbol into slot `index` of a block
@@ -185,13 +274,24 @@ impl Geometry {
     pub fn scatter_symbol(&self, slab: &mut [u8], index: u32, symbol: &[u8]) {
         let t = usize::from(self.oti.symbol_size());
         assert_eq!(symbol.len(), t, "symbol size");
-        let start = index as usize * t;
-        slab[start..start + t].copy_from_slice(symbol);
+        let start = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_mul(t))
+            .expect("Geometry::scatter_symbol: slot offset overflow");
+        let end = start
+            .checked_add(t)
+            .expect("Geometry::scatter_symbol: slot end overflow");
+        slab[start..end].copy_from_slice(symbol);
     }
 
     /// The sub-symbol size (octets) of each sub-block, in order.
     #[must_use]
     pub fn sub_symbol_sizes(&self) -> &[u32] {
         &self.sub_sizes
+    }
+
+    /// Cumulative byte offsets of each sub-block's sub-symbols within a symbol.
+    pub(crate) fn sub_symbol_offsets(&self) -> &[u32] {
+        &self.sub_offsets
     }
 }
