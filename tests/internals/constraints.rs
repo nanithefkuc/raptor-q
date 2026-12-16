@@ -1,14 +1,11 @@
 //! Constraint-row fingerprints against the frozen oracle hashes, and the
 //! structural invariants of the streamed rows.
 
-#![cfg(feature = "internals")]
+use super::fixtures;
 
-mod fixtures;
-
-use fgf::field::Elem;
-use raptor_q::constraints::hdpc;
-use raptor_q::constraints::ldpc;
-use raptor_q::parameters::Parameters;
+use raptor_q::internals::Parameters;
+use raptor_q::internals::constraints::hdpc;
+use raptor_q::internals::constraints::ldpc;
 
 fn fnv64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -54,7 +51,7 @@ fn hdpc_rows_match_oracle_fingerprints() {
             for &(column, coefficient) in &row {
                 bytes.extend_from_slice(&column.to_le_bytes());
                 bytes.extend_from_slice(&0u64.to_le_bytes());
-                bytes.push(coefficient.0);
+                bytes.push(coefficient.to_raw());
             }
             fnv64(&bytes)
         }));

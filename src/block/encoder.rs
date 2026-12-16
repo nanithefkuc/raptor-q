@@ -8,15 +8,15 @@
 
 use alloc::vec;
 
-use gfm::{Hybrid, Solution};
+use fgf::ops;
+use gfm::hybrid::{Hybrid, Solution};
 
+use crate::RfcField;
 use crate::constraints;
 use crate::error::{EncodeError, ParameterError};
 use crate::id::EncodingSymbolId;
 use crate::parameters::Parameters;
 use crate::tuple::{enc_support, tuple};
-use fgf::Gf8D;
-use fgf::ops;
 
 /// An encoder for one source block of `K` symbols of `T` octets.
 #[derive(Debug)]
@@ -26,7 +26,7 @@ pub struct SourceBlockEncoder {
     symbol_size: usize,
     /// The `K'*T` extended source block: source bytes then zero padding.
     extended: vec::Vec<u8>,
-    intermediates: Option<Solution<Gf8D>>,
+    intermediates: Option<Solution<RfcField>>,
     scratch: [u32; 33],
 }
 
@@ -112,7 +112,7 @@ impl SourceBlockEncoder {
         let (&first, rest) = support.split_first().expect("Enc support is non-empty");
         out.copy_from_slice(solution.value(first as usize));
         for &index in rest {
-            ops::add_assign::<Gf8D>(out, solution.value(index as usize));
+            ops::add_assign::<RfcField>(out, solution.value(index as usize));
         }
         Ok(())
     }
@@ -127,7 +127,7 @@ impl SourceBlockEncoder {
         let zeros = vec![0u8; sym_len];
         let initial: vec::Vec<u32> = (params.w..params.l).collect();
         let mut hybrid =
-            Hybrid::<Gf8D>::with_initial_inactive(params.l as usize, sym_len, &initial);
+            Hybrid::<RfcField>::with_initial_inactive(params.l as usize, sym_len, &initial);
         constraints::push_precode(&params, sym_len, &mut hybrid, &zeros);
         let mut scratch = [0u32; 33];
         for isi in 0..params.k_prime {

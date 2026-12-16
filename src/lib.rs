@@ -9,33 +9,47 @@
 //! `raptor-q` owns the RFC's frozen parameter tables, deterministic tuple
 //! and constraint construction, object partitioning, wire identifiers, and
 //! the encoder/decoder state machines. GF(256) arithmetic and byte-buffer
-//! kernels come from `fgf` (`Gf8D`, polynomial `0x11D` — the RFC octet
-//! field); mixed sparse/dense elimination and inactivation come from
-//! `gfm::Hybrid`. The crate contains no `unsafe` code, no private field
-//! loop, and no second Gaussian elimination.
+//! kernels come from `fgf` (`FiniteField<2, 8, Polynomial<RS>>`, polynomial
+//! `0x11D` — the RFC octet field); mixed sparse/dense elimination and
+//! inactivation come from `gfm::hybrid::Hybrid`. The crate contains no `unsafe`
+//! code, no private field loop, and no second Gaussian elimination.
 //!
 //! > FEC provides erasure protection only. It does not authenticate data:
 //! > a corrupted or malicious encoding symbol contaminates the whole
 //! > recovered object. Applications MUST verify integrity out of band.
 //!
-//! ## Layout
-//! * [`Oti`] — the 12-octet Object Transmission Information.
-//! * [`Geometry`] — source-block/sub-block partitioning and symbol
-//!   addressing.
-//! * [`SourceBlockEncoder`] / [`SourceBlockDecoder`] — the algebraic block
-//!   codec over one source block.
-//! * [`EncodingSymbolId`] and friends — the wire identifier newtypes.
+//! ## Public Surface
+//!
+//! Every stable item has one canonical path at the crate root:
+//!
+//! * [`Oti`], [`OTI_LEN`], [`MAX_TRANSFER_LENGTH`], [`OtiError`],
+//!   [`derive_oti`] — the 12-octet Object Transmission Information and §4.3
+//!   derivation.
+//! * [`Geometry`] — source-block/sub-block partitioning and symbol addressing.
+//! * [`PayloadId`], [`PAYLOAD_ID_LEN`], [`Packet`] — 4-octet FEC Payload IDs
+//!   and multi-symbol packet views.
+//! * [`EncodingSymbolId`], [`InternalSymbolId`], [`SourceBlockNumber`] —
+//!   wire identifier newtypes and ESI/ISI translation.
+//! * [`SourceBlockEncoder`], [`SourceBlockDecoder`], [`DecodeStatus`] — the
+//!   algebraic block codec over one source block.
+//! * [`ObjectEncoder`], [`ObjectDecoder`], [`ObjectEncodeError`],
+//!   [`ObjectDecodeError`] — object-delivery encoder and decoder.
+//! * [`WireError`], [`ParameterError`], [`EncodeError`], [`DecodeError`] —
+//!   typed error enums.
 //!
 //! ## Feature flags
 //!
 //! * `std` (default) — enables `fgf`/`gfm` runtime CPU detection.
 //! * `simd` (default, implies `std`) — runtime-dispatched SIMD kernels.
-//! * `internals` — exposes the frozen RFC tables and unstable row streams
-//!   for benchmarks. Nothing behind it is a compatibility promise.
+//! * `simd512` (implies `simd`) — opt-in AVX-512 kernels through `fgf`/`gfm`.
+//! * `internals` — visibility-only facade (`raptor_q::internals`) exposing the frozen
+//!   RFC tables, tuple generators, and constraint row streams for benchmarks
+//!   and experimentation. Nothing behind it is a compatibility promise.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![warn(missing_debug_implementations)]
 #![warn(clippy::pedantic)]
 // Wire fields arrive as usize-bounded values and are narrowed after
 // validation at the type boundary; every narrowing below is checked or
@@ -47,39 +61,37 @@
 #![allow(clippy::many_single_char_names)]
 
 extern crate alloc;
-mod block;
-#[cfg(feature = "internals")]
-pub mod constraints;
-#[cfg(not(feature = "internals"))]
-mod constraints;
-mod object;
 
-pub mod error;
-pub mod id;
-pub mod oti;
-#[cfg(feature = "internals")]
-pub mod parameters;
-#[cfg(not(feature = "internals"))]
+use fgf::binary::{Polynomial, RS};
+use fgf::{Elem, FiniteField};
+
+/// The RFC 6330 §5.7 octet field: GF(256) modulo `x^8 + x^4 + x^3 + x^2 + 1`
+/// (`0x11D`), with primitive element `alpha = 2`.
+pub(crate) type RfcField = FiniteField<2, 8, Polynomial<RS>>;
+
+// RFC 6330 §5.7 pins alpha = 0x02; verify `fgf`'s generator agrees at compile time.
+const _: () = assert!(Elem::<RfcField>::GENERATOR.to_raw() == 2);
+
+mod block;
+mod constraints;
+mod error;
+mod id;
+mod object;
+mod oti;
 mod parameters;
-pub mod partition;
-#[cfg(feature = "internals")]
-pub mod rand;
-#[cfg(not(feature = "internals"))]
+mod partition;
 mod rand;
 mod tables;
-#[cfg(feature = "internals")]
-pub mod tuple;
-#[cfg(not(feature = "internals"))]
 mod tuple;
-pub mod wire;
+mod wire;
 
 #[cfg(feature = "internals")]
-pub use tables::{DEGREE_THRESHOLDS, TABLE_2, V0, V1, V2, V3};
+pub mod internals;
 
 pub use block::{DecodeStatus, SourceBlockDecoder, SourceBlockEncoder};
 pub use error::{DecodeError, EncodeError, ParameterError, WireError};
 pub use id::{EncodingSymbolId, InternalSymbolId, SourceBlockNumber};
 pub use object::{ObjectDecodeError, ObjectDecoder, ObjectEncodeError, ObjectEncoder};
-pub use oti::{MAX_TRANSFER_LENGTH, OTI_LEN, Oti, OtiError};
+pub use oti::{MAX_TRANSFER_LENGTH, OTI_LEN, Oti, OtiError, derive_oti};
 pub use partition::Geometry;
 pub use wire::{PAYLOAD_ID_LEN, Packet, PayloadId};

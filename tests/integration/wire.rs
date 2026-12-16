@@ -1,7 +1,14 @@
 //! Wire vectors for the OTI (independently laid out, not round-tripped),
 //! rejection cases, and the partition geometry oracle.
 
-use raptor_q::{Geometry, MAX_TRANSFER_LENGTH, Oti, OtiError};
+use raptor_q::{
+    EncodingSymbolId, Geometry, InternalSymbolId, MAX_TRANSFER_LENGTH, Oti, OtiError, Packet,
+    PayloadId, SourceBlockNumber,
+};
+
+fn esi(v: u32) -> EncodingSymbolId {
+    EncodingSymbolId::new(v).expect("24-bit ESI")
+}
 
 #[test]
 fn oti_layout_matches_independent_vector() {
@@ -128,4 +135,31 @@ fn partition_agrees_with_labelled_offset_model() {
         }
         assert_eq!(geo.padding(), kt * u64::from(t) - f, "padding is Kt*T - F");
     }
+}
+
+#[test]
+fn identifier_accessors_report_wrapped_values() {
+    let id = PayloadId::new(SourceBlockNumber::new(0xAB), esi(0x123_456));
+    assert_eq!(id.source_block(), SourceBlockNumber::new(0xAB));
+    assert_eq!(id.source_block().get(), 0xAB);
+    assert_eq!(id.encoding_symbol_id(), esi(0x123_456));
+    assert_eq!(id.encoding_symbol_id().get(), 0x123_456);
+
+    let body = [0u8; 8];
+    let packet = Packet::new(id, 4, &body).expect("two whole symbols");
+    assert_eq!(packet.payload_id(), id);
+}
+
+#[test]
+fn encoding_symbol_id_domain_ends_at_24_bits() {
+    assert_eq!(
+        EncodingSymbolId::new((1 << 24) - 1).map(EncodingSymbolId::get),
+        Some((1 << 24) - 1)
+    );
+    assert_eq!(EncodingSymbolId::new(1 << 24), None);
+}
+
+#[test]
+fn internal_symbol_id_wraps_any_raw_value() {
+    assert_eq!(InternalSymbolId::new(0xFFFF_FFFF).get(), 0xFFFF_FFFF);
 }

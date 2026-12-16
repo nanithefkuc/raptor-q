@@ -1,13 +1,9 @@
 //! Generator differentials against frozen oracle vectors: `Rand`,
 //! `Tuple`, `Enc` supports, and the degree thresholds' boundaries.
 
-#![cfg(feature = "internals")]
+use super::fixtures;
 
-mod fixtures;
-
-use raptor_q::parameters::Parameters;
-use raptor_q::rand::rand;
-use raptor_q::tuple::{deg, enc_support, tuple};
+use raptor_q::internals::{DEGREE_THRESHOLDS, Parameters, deg, enc_support, rand, tuple};
 
 #[test]
 fn rand_matches_oracle() {
@@ -44,12 +40,9 @@ fn supports_match_oracle() {
 fn degree_thresholds_cover_every_interval_boundary() {
     // Every threshold f[d] at -1/0/+1 with the minimum W.
     let w = 17u32;
-    for &f in &raptor_q::DEGREE_THRESHOLDS {
+    for &f in &DEGREE_THRESHOLDS {
         for v in [f.saturating_sub(1), f, f + 1] {
-            let expected = raptor_q::DEGREE_THRESHOLDS
-                .iter()
-                .filter(|&&t| t <= v)
-                .count() as u32;
+            let expected = DEGREE_THRESHOLDS.iter().filter(|&&t| t <= v).count() as u32;
             assert_eq!(deg(v, w), expected.min(w - 2), "v={v}");
         }
     }

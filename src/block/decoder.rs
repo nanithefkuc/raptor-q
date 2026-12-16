@@ -16,26 +16,25 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use gfm::{Hybrid, Matrix};
+use fgf::ops;
+use gfm::dense::Matrix;
+use gfm::hybrid::Hybrid;
 
+use crate::RfcField;
 use crate::constraints;
 use crate::error::{DecodeError, ParameterError};
 use crate::id::EncodingSymbolId;
 use crate::parameters::Parameters;
 use crate::tuple::{enc_support, tuple};
-use fgf::Gf8D;
-use fgf::ops;
 
 /// Insert-only open-addressed map from accepted ESIs to their slab
 /// slots. Each occupied cell packs `(esi << 32) | slot`; probing is
 /// linear over a power-of-two table seeded by a multiplicative hash.
 ///
-/// This replaces an earlier sorted-vector index whose `insert` shifted
-/// every later element — O(n²) memmove under out-of-order arrival,
-/// measured at ~130 ms extra across a max-`K` ingest. The table is
-/// sized so every slot the solve can ever need (`L`) fits below half
-/// load, keeping steady-state ingest allocation-free; growth past that
-/// rehashes, which is ordinary capacity growth, not steady state.
+/// The table is sized so every slot the solve can ever need (`L`) fits
+/// below half load, keeping steady-state ingest allocation-free; growth
+/// past that rehashes, which is ordinary capacity growth, not steady
+/// state.
 #[derive(Debug)]
 struct EsiIndex {
     /// Packed cells; [`EsiIndex::EMPTY`] marks vacancy.
@@ -143,8 +142,8 @@ pub struct SourceBlockDecoder {
     index: EsiIndex,
     /// Flat accepted-symbol storage, one `T`-byte row per slot.
     slab: Vec<u8>,
-    hybrid: Hybrid<Gf8D>,
-    values: Matrix<Gf8D>,
+    hybrid: Hybrid<RfcField>,
+    values: Matrix<RfcField>,
     determined: Vec<bool>,
     scratch: [u32; 33],
     rank: Option<usize>,
@@ -169,7 +168,7 @@ impl SourceBlockDecoder {
         let sym_len = symbol_size;
         let initial: Vec<u32> = (params.w..params.l).collect();
         let mut hybrid =
-            Hybrid::<Gf8D>::with_initial_inactive(params.l as usize, sym_len, &initial);
+            Hybrid::<RfcField>::with_initial_inactive(params.l as usize, sym_len, &initial);
         let zeros = vec![0u8; sym_len];
         constraints::push_precode(&params, sym_len, &mut hybrid, &zeros);
         // Padding symbols: known-zero extended source symbols, one G_ENC
@@ -178,7 +177,7 @@ impl SourceBlockDecoder {
         for isi in k..params.k_prime {
             constraints::push_symbol_row(&params, isi, &zeros, &mut hybrid, &mut scratch);
         }
-        let values = Matrix::<Gf8D>::zeros(params.l as usize, sym_len).map_err(|_| {
+        let values = Matrix::<RfcField>::zeros(params.l as usize, sym_len).map_err(|_| {
             ParameterError::Overflow {
                 what: "decoder storage",
             }
@@ -337,7 +336,7 @@ impl SourceBlockDecoder {
             let (&first, rest) = support.split_first().expect("Enc support is non-empty");
             row.copy_from_slice(self.values.row(first as usize));
             for &index in rest {
-                ops::add_assign::<Gf8D>(row, self.values.row(index as usize));
+                ops::add_assign::<RfcField>(row, self.values.row(index as usize));
             }
         }
         self.complete = true;

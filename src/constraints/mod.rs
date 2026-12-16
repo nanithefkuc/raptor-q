@@ -10,17 +10,17 @@
 pub mod hdpc;
 pub mod ldpc;
 
-use gfm::Hybrid;
+use gfm::hybrid::Hybrid;
 
+use crate::RfcField;
 use crate::parameters::Parameters;
 use crate::tuple::{enc_support, tuple};
-use fgf::Gf8D;
 
 /// Streams the `S + H` pre-coding rows into `sink` with zero RHS.
 pub(crate) fn push_precode(
     params: &Parameters,
     sym_len: usize,
-    sink: &mut Hybrid<Gf8D>,
+    sink: &mut Hybrid<RfcField>,
     zeros: &[u8],
 ) {
     ldpc::push_rows(params, sym_len, sink, zeros);
@@ -33,7 +33,7 @@ pub(crate) fn push_symbol_row(
     params: &Parameters,
     isi: u32,
     rhs: &[u8],
-    sink: &mut Hybrid<Gf8D>,
+    sink: &mut Hybrid<RfcField>,
     scratch: &mut [u32; 33],
 ) {
     let t = tuple(params, isi);

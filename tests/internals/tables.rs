@@ -1,10 +1,9 @@
 //! Frozen-table provenance: the fingerprint, the structural identities
 //! that make Table 2 self-describing, and the RFC spot values.
 
-#![cfg(feature = "internals")]
-
-use raptor_q::parameters::{Parameters, is_prime, smallest_prime_at_least};
-use raptor_q::{DEGREE_THRESHOLDS, TABLE_2, V0, V1, V2, V3};
+use raptor_q::internals::{
+    DEGREE_THRESHOLDS, Parameters, TABLE_2, V0, V1, V2, V3, is_prime, smallest_prime_at_least,
+};
 
 fn fnv64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

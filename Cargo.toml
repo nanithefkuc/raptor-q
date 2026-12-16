@@ -2,41 +2,87 @@
 name = "raptor-q"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.93"
+autotests = false
 license = "MIT"
 publish = false
 description = "RFC 6330 RaptorQ encoding and decoding."
 repository = "https://github.com/nanithefkuc/raptor-q"
 readme = "README.md"
-exclude = ["/.github", "/.plans"]
+categories = ["algorithms", "encoding", "no-std"]
+keywords = ["raptorq", "rfc6330", "fountain-code", "erasure-coding", "fec"]
+# Package the library, tests, benchmarks, and user-facing release documents.
+# Cargo also includes the manifest, lockfile, and generated package metadata.
+# The committed `api/` inventory, `scripts/`, and `.plans/` stay outside the package.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/benches/**",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
 [features]
 default = ["std", "simd"]
 std = ["fgf/std", "gfm/std"]
 simd = ["std", "fgf/simd", "gfm/simd"]
-# Unstable access to frozen tables, row streams, and solve statistics, for
-# benchmarks and experimentation. Not covered by any compatibility promise.
+simd512 = ["simd", "fgf/simd512", "gfm/simd512"]
+# Unstable access to frozen tables, tuple generators, and constraint row
+# streams, for benchmarks and experimentation. Not a compatibility promise.
 internals = []
-# Deferred until measured.
-# parallel = ["std", "dep:rayon"]
 
 [dependencies]
-# Local paths until the pinned revisions are published upstream; swap to
-# `git = ".../fgf", rev = "..."` / `git = ".../gfm", rev = "..."` in the same
-# sitting as the ecosystem pin bump. `fgf::Gf8D` (polynomial 0x11D, generator
-# 2) is the RFC 6330 octet field; `gfm::Hybrid` is the inactivation solver.
-fgf = { path = "../fgf", default-features = false }
-gfm = { path = "../gfm", default-features = false }
+# SemVer caret floors keep ecosystem consumers unified on one compatible
+# major track (U4). `FiniteField<2, 8, Polynomial<RS>>` (polynomial 0x11D,
+# generator 2) is the RFC 6330 octet field; `gfm::hybrid::Hybrid` is the
+# inactivation solver.
+fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
+gfm = { version = "2.2.3", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+raptorq = "2.0.2"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "internals"
+path = "tests/internals/main.rs"
+required-features = ["internals"]
+
+[[test]]
+name = "backend"
+
+[[test]]
+name = "zero_alloc"
 
 [[bench]]
 name = "codec"
 harness = false
 
-# `gfm` resolves its `fgf` dependency by git revision; unify it with the
-# local `fgf` above so exactly one field crate (one `Gf8D` type) exists in
-# the graph. Drop this section when both dependencies become rev pins.
-[patch."https://github.com/nanithefkuc/fgf"]
-fgf = { path = "../fgf" }
+[profile.bench]
+lto = "thin"
+codegen-units = 1
+
+[profile.test]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
+# Release codegen a profiler can attribute: opt-level 3 with full debug info
+# and no symbol stripping. Frame pointers come from RUSTFLAGS in `just bench
+# profile` / `just bench perf`, since they are not a Cargo profile key.
+[profile.profiling]
+inherits = "release"
+debug = "full"
+strip = "none"
+
+[package.metadata.docs.rs]
+features = ["simd512"]
+rustdoc-args = ["--cfg", "docsrs"]

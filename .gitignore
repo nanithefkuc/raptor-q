@@ -1,2 +1,12 @@
 /target
 .plans/
+.lucid/
+.sheaf/
+bench-records/
+coverage-*/
+coverage.lcov
+lcov-unfiltered.lcov
+perf.data
+perf.data.old
+__pycache__/
+*.pyc

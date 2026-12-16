@@ -12,10 +12,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use gfm::Hybrid;
+use gfm::hybrid::Hybrid;
 
+use crate::RfcField;
 use crate::parameters::Parameters;
-use fgf::Gf8D;
 
 /// Builds the `S` LDPC row supports (sorted, distinct).
 #[must_use]
@@ -67,7 +67,7 @@ fn cancel_even_runs(sorted: &mut Vec<u32>) {
 pub(crate) fn push_rows(
     params: &Parameters,
     sym_len: usize,
-    sink: &mut Hybrid<Gf8D>,
+    sink: &mut Hybrid<RfcField>,
     zeros: &[u8],
 ) {
     debug_assert_eq!(zeros.len(), sym_len);

@@ -28,11 +28,12 @@ It covers the whole scheme:
   retained, duplicate ESIs dedupe, conflicting duplicates and
   inconsistent systems are typed errors.
 
-Field arithmetic is `fgf`'s `Gf8D` — GF(256) under polynomial `0x11D`,
-generator `2`, exactly the RFC §5.7 octet field, with runtime-dispatched
-SIMD kernels. Inactivation decoding is `gfm::Hybrid`, fed the RFC's
-permanently-inactive columns up front. This crate contains no `unsafe`
-code, no private field loop, and no second Gaussian elimination.
+Field arithmetic is `fgf`'s `FiniteField<2, 8, Polynomial<RS>>` — GF(256)
+under polynomial `0x11D`, generator `2`, exactly the RFC §5.7 octet field,
+with runtime-dispatched SIMD kernels. Inactivation decoding is
+`gfm::hybrid::Hybrid`, fed the RFC's permanently-inactive columns up front.
+This crate contains no `unsafe` code, no private field loop, and no second
+Gaussian elimination.
 
 Steady-state repair generation, duplicate ingest, re-solves, and recovery
 replay perform **no heap allocation** — counted with a global allocator
@@ -47,10 +48,11 @@ in `tests/zero_alloc.rs`, not asserted.
 Encode a source block, lose symbols, and recover from repairs:
 
 ```rust
-use raptor_q::{DecodeStatus, EncodingSymbolId, SourceBlockDecoder, SourceBlockEncoder};
+use raptor_q::{EncodingSymbolId, SourceBlockDecoder, SourceBlockEncoder};
 
-let source: Vec<u8> = bytes_of_a_block(); // exactly K * T octets
-let k = (source.len() / t) as u32;
+let t = 64;
+let k = 16u32;
+let source: Vec<u8> = (0..k as usize * t).map(|i| (i % 251) as u8).collect();
 
 let mut encoder = SourceBlockEncoder::new(k, t, &source)?;
 let mut decoder = SourceBlockDecoder::new(k, t)?;
@@ -58,11 +60,13 @@ let mut decoder = SourceBlockDecoder::new(k, t)?;
 let mut symbol = vec![0u8; t];
 let mut esi = k;
 while !decoder.is_complete() {
-    encoder.encode_into(EncodingSymbolId::new(esi)?, &mut symbol)?;
-    decoder.push(EncodingSymbolId::new(esi)?, &symbol)?; // may need more
+    let id = EncodingSymbolId::new(esi).unwrap();
+    encoder.encode_into(id, &mut symbol)?;
+    decoder.push(id, &symbol)?;
     esi += 1;
 }
 assert_eq!(decoder.source_block(), Some(&source[..]));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 Whole objects go through `Oti` (parse/serialize the 12-octet OTI),
@@ -71,21 +75,29 @@ Whole objects go through `Oti` (parse/serialize the 12-octet OTI),
 packet bodies. `derive_oti` implements the RFC §4.3 recommended
 derivation of `T`, `Z`, `N` from working-memory constraints.
 
-The frozen RFC tables are exported under the `internals` feature, guarded
-by a fingerprint test; nothing there is a compatibility promise.
+The frozen RFC tables and constraint generators are exported under the
+`internals` feature (`raptor_q::internals`), guarded by a fingerprint test;
+nothing there is a compatibility promise.
 
 ## Features
 
 - `std` (default) — runtime CPU detection through `fgf`/`gfm`.
 - `simd` (default, implies `std`) — runtime-dispatched SIMD kernels.
-- `internals` — the frozen tables and unstable row streams, for
+- `simd512` (implies `simd`) — opt-in AVX-512 kernels on capable hosts.
+- `internals` — visibility-only unstable facade (`raptor_q::internals`) for
   benchmarks and experimentation.
 
-## Build
+## Benchmarks
+
+See [BENCHMARKS.md](BENCHMARKS.md) for measured performance across native
+hardware and comparable RFC 6330 implementations.
+
+## Build & Validate
 
 ```sh
-cargo test --all-features
-cargo clippy --all-targets --all-features -- -D warnings
+just doctor
+just test
+just validate
 ```
 
 The numeric tables in `src/tables.rs` are verbatim code components of
@@ -94,7 +106,7 @@ that file; the rest of the crate is MIT.
 
 ## MSRV
 
-Rust 1.89 (edition 2024).
+Rust 1.93 (edition 2024).
 
 ## License
 

@@ -1,29 +1,61 @@
 //! Steady-state allocation proof: after warm-up, repair generation,
 //! decoder ingest within reserved capacity, and re-solves allocate
-//! nothing. Counted with a global allocator; every assertion lives in one
-//! test function so parallel test threads cannot pollute the count.
+//! nothing. Counted with a thread-local counting global allocator.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use raptor_q::{EncodingSymbolId, SourceBlockDecoder, SourceBlockEncoder};
 
-static LIVE: AtomicU64 = AtomicU64::new(0);
+/// A global allocator that counts calls to `alloc` on the current thread.
+struct CountingAllocator;
 
-struct Counting;
+thread_local! {
+    // Per-thread tally: libtest runs each `#[test]` on its own worker thread,
+    // so a process-global counter would also see the harness thread's
+    // allocations. A const initializer keeps this off the lazy-init path so
+    // touching it inside the allocator hook never re-enters `alloc`.
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
 
-unsafe impl GlobalAlloc for Counting {
+// SAFETY:
+// ALLOCATION CONTRACT
+// SINCE: allocation and deallocation forward unchanged layouts and pointers to
+//        `System`, and the default zeroed/reallocation methods use those hooks.
+// THUS: returned storage and its release obey the `GlobalAlloc` contract.
+// THREAD SAFETY
+// SINCE: the counter is thread-local and `System` supports concurrent calls.
+// THUS: allocator calls do not race on shared mutable state.
+// UNWINDING
+// SINCE: the const `Cell` has no destructor, `try_with` handles unavailable TLS,
+//        and the counter uses wrapping arithmetic.
+// THUS: bookkeeping cannot unwind from an allocator callback.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.fetch_add(1, Ordering::Relaxed);
+        let _ = ALLOCATIONS.try_with(|n| n.set(n.get().wrapping_add(1)));
+        // SAFETY:
+        // ALLOCATION CONTRACT
+        // SINCE: the `GlobalAlloc::alloc` caller supplies a nonzero valid layout.
+        // THUS: forwarding that layout satisfies `System.alloc`'s requirements.
         unsafe { System.alloc(layout) }
     }
+
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY:
+        // MEMORY VALIDITY
+        // SINCE: the `GlobalAlloc::dealloc` caller supplies a live pointer returned
+        //        by this allocator, whose storage comes exclusively from `System`.
+        // THUS: `System.dealloc` receives a pointer it owns and may release.
+        // ALIGNMENT
+        // SINCE: the caller supplies the original allocation layout unchanged.
+        // THUS: the size and alignment match the allocation being released.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn esi(value: u32) -> EncodingSymbolId {
     EncodingSymbolId::new(value).expect("24-bit ESI")
@@ -42,9 +74,9 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 fn count_of(f: &mut dyn FnMut()) -> u64 {
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = ALLOCATIONS.with(Cell::get);
     f();
-    LIVE.load(Ordering::Relaxed) - before
+    ALLOCATIONS.with(Cell::get).wrapping_sub(before)
 }
 
 #[test]
