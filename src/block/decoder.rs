@@ -9,18 +9,16 @@
 //! independent equations are retained and fed to the solver's
 //! rank-profile selection.
 //!
-//! Accepted payloads live in one flat slab reserved to the `L` rows the
-//! solve can ever need, so steady-state ingest after construction
-//! allocates nothing until the caller pushes beyond `L` distinct symbols
-//! prior to completion. Once complete, all `L` intermediate symbols are
-//! uniquely determined and subsequent pushes are verified directly against
-//! the solved intermediates in `O(deg)` time with zero allocations and
-//! bounded memory.
+//! Accepted repair payloads live in one flat slab sized proportionally to
+//! missing source symbols (plus overhead slack), so steady-state ingest after
+//! solver materialization allocates nothing within that capacity. Once complete,
+//! all `L` intermediate symbols are uniquely determined and subsequent pushes
+//! are verified directly against the solved intermediates in `O(deg)` time
+//! with zero allocations and bounded memory.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use fgf::ops;
 use gfm::dense::Matrix;
 use gfm::hybrid::Hybrid;
 
@@ -258,12 +256,14 @@ impl SourceBlockDecoder {
         if self.solver.is_none() {
             let rows_needed = self.params.l as usize;
             let sym_len = self.symbol_size;
-            let slab_bytes = rows_needed * sym_len;
+            let expected_repairs = (self.k - self.source_count) as usize;
+            let repair_cap = expected_repairs.saturating_add(4);
             let values = Matrix::<RfcField>::zeros(rows_needed, sym_len)
                 .expect("decoder storage validated in SourceBlockDecoder::new");
             let initial: Vec<u32> = (self.params.w..self.params.l).collect();
             let mut hybrid =
                 Hybrid::<RfcField>::with_initial_inactive(rows_needed, sym_len, &initial);
+            hybrid.reserve(rows_needed.saturating_add(4));
             let zeros = vec![0u8; sym_len];
             constraints::push_precode(&self.params, sym_len, &mut hybrid, &zeros);
             for isi in self.k..self.params.k_prime {
@@ -293,8 +293,8 @@ impl SourceBlockDecoder {
                 }
             }
             self.solver = Some(SolverState {
-                repair_index: EsiIndex::with_capacity(rows_needed.saturating_mul(2)),
-                repair_slab: Vec::with_capacity(slab_bytes),
+                repair_index: EsiIndex::with_capacity(repair_cap.saturating_mul(2)),
+                repair_slab: Vec::with_capacity(repair_cap.saturating_mul(sym_len)),
                 hybrid,
                 values,
                 values_solved: false,
@@ -444,7 +444,7 @@ impl SourceBlockDecoder {
                 let solver = self.ensure_solver();
                 let rank = solver
                     .hybrid
-                    .solve_into(&mut solver.values, &mut solver.determined)
+                    .resolve_into(&mut solver.values, &mut solver.determined)
                     .expect("complete source block is guaranteed solvable");
                 debug_assert_eq!(rank, l);
                 solver.values_solved = true;
@@ -452,17 +452,10 @@ impl SourceBlockDecoder {
             let isi = esi.to_internal(self.k, self.params.k_prime).get();
             let t = tuple(&self.params, isi);
             let support = enc_support_unsorted(&self.params, &t, &mut self.scratch);
-            let (&first, rest) = support.split_first().expect("Enc support is non-empty");
             let solver = self.solver.as_mut().expect("solver initialized above");
             solver
-                .verify_buf
-                .copy_from_slice(solver.values.row(first as usize));
-            for &index in rest {
-                ops::add_assign::<RfcField>(
-                    &mut solver.verify_buf,
-                    solver.values.row(index as usize),
-                );
-            }
+                .values
+                .gather_rows_into(support, &mut solver.verify_buf);
             if solver.verify_buf.as_slice() == symbol {
                 return Ok(DecodeStatus::Complete);
             }
@@ -532,7 +525,7 @@ impl SourceBlockDecoder {
         let solver = self.solver.as_mut().expect("attempt_solve requires solver");
         let Ok(rank) = solver
             .hybrid
-            .solve_into(&mut solver.values, &mut solver.determined)
+            .resolve_into(&mut solver.values, &mut solver.determined)
         else {
             self.complete = false;
             self.rank = None;
@@ -560,11 +553,7 @@ impl SourceBlockDecoder {
             let row = &mut self.decoded[start..start + self.symbol_size];
             let t = tuple(&self.params, m);
             let support = enc_support_unsorted(&self.params, &t, &mut scratch);
-            let (&first, rest) = support.split_first().expect("Enc support is non-empty");
-            row.copy_from_slice(solver.values.row(first as usize));
-            for &index in rest {
-                ops::add_assign::<RfcField>(row, solver.values.row(index as usize));
-            }
+            solver.values.gather_rows_into(support, row);
         }
         self.complete = true;
         Ok(DecodeStatus::Complete)

@@ -9,8 +9,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use gfm::hybrid::HybridPlanScratch;
+
+use crate::RfcField;
 use crate::block::SourceBlockEncoder;
-use crate::block::encoder::CachedBlockSolver;
+use crate::block::encoder::CachedBlockPlan;
 use crate::error::{EncodeError, ParameterError};
 use crate::id::{EncodingSymbolId, SourceBlockNumber};
 use crate::parameters::Parameters;
@@ -21,11 +24,12 @@ use crate::partition::Geometry;
 pub struct ObjectEncoder {
     geometry: Geometry,
     blocks: Vec<SourceBlockEncoder>,
-    /// Shared per-`K'` solver cache for multi-block objects (`Z > 1`): an
-    /// object has at most two distinct block sizes (`KL`, `KS`), so at most
+    /// Shared per-`K'` encoding-plan cache for multi-block objects (`Z > 1`):
+    /// an object has at most two distinct block sizes (`KL`, `KS`), so at most
     /// two distinct `K'` values. Cleared automatically once every block is
     /// prepared.
-    solvers: [Option<CachedBlockSolver>; 2],
+    plans: [Option<CachedBlockPlan>; 2],
+    plan_scratch: HybridPlanScratch<RfcField>,
     prepared_blocks: usize,
 }
 
@@ -55,7 +59,8 @@ impl ObjectEncoder {
             return Ok(Self {
                 geometry,
                 blocks: Vec::new(),
-                solvers: [None, None],
+                plans: [None, None],
+                plan_scratch: HybridPlanScratch::new(),
                 prepared_blocks: 0,
             });
         }
@@ -65,27 +70,26 @@ impl ObjectEncoder {
             let k_u32 = geometry.source_block_symbols(sbn);
             let k = k_u32 as usize;
             let params = Parameters::for_k(k_u32).map_err(ObjectEncodeError::Parameter)?;
-            let extended_len = usize::try_from(params.k_prime)
-                .ok()
-                .and_then(|kp| kp.checked_mul(t))
-                .ok_or(ObjectEncodeError::Parameter(ParameterError::Overflow {
-                    what: "extended source block",
-                }))?;
-            let mut extended = vec![0u8; extended_len];
+            let block_len =
+                k.checked_mul(t)
+                    .ok_or(ObjectEncodeError::Parameter(ParameterError::Overflow {
+                        what: "block slab",
+                    }))?;
             let base = usize::try_from(geometry.source_block_offset(sbn)).map_err(|_| {
                 ObjectEncodeError::Parameter(ParameterError::Overflow {
                     what: "source block offset",
                 })
             })?;
-            if contiguous {
-                let block_bytes = k.checked_mul(t).ok_or(ObjectEncodeError::Parameter(
-                    ParameterError::Overflow { what: "block slab" },
-                ))?;
-                let take = block_bytes.min(object.len().saturating_sub(base));
+            let block_source = if contiguous {
+                let take = block_len.min(object.len().saturating_sub(base));
+                let mut slab = Vec::with_capacity(block_len);
                 if take > 0 {
-                    extended[..take].copy_from_slice(&object[base..base + take]);
+                    slab.extend_from_slice(&object[base..base + take]);
                 }
+                slab.resize(block_len, 0);
+                slab
             } else {
+                let mut slab = vec![0u8; block_len];
                 for m in 0..k {
                     geometry_from_object(
                         &geometry,
@@ -93,18 +97,20 @@ impl ObjectEncoder {
                         base,
                         k,
                         m,
-                        &mut extended[m * t..(m + 1) * t],
+                        &mut slab[m * t..(m + 1) * t],
                     );
                 }
-            }
-            let encoder = SourceBlockEncoder::from_extended(k_u32, t, params, extended)
+                slab
+            };
+            let encoder = SourceBlockEncoder::from_source(k_u32, t, params, block_source)
                 .map_err(ObjectEncodeError::Parameter)?;
             blocks.push(encoder);
         }
         Ok(Self {
             geometry,
             blocks,
-            solvers: [None, None],
+            plans: [None, None],
+            plan_scratch: HybridPlanScratch::new(),
             prepared_blocks: 0,
         })
     }
@@ -157,33 +163,34 @@ impl ObjectEncoder {
         let idx = usize::from(sbn.get());
         let block_count = self.blocks.len();
         let block = &mut self.blocks[idx];
-        // For multi-block objects, share the analyzed `Hybrid` factorization
-        // across all blocks with the same `K'` via `replace_rhs` + `resolve_into`.
+        // For multi-block objects, share the compiled `EncodingPlan` across all
+        // blocks with the same `K'` and reuse `self.plan_scratch`.
         if esi.get() >= block.source_symbols() && !block.is_prepared() && block_count > 1 {
             let params = block.params();
-            let slot = if self.solvers[0]
+            let slot = if self.plans[0]
                 .as_ref()
-                .is_some_and(|s| s.k_prime() == params.k_prime)
+                .is_some_and(|p| p.k_prime() == params.k_prime)
             {
                 0
-            } else if self.solvers[0].is_none() {
-                self.solvers[0] = Some(CachedBlockSolver::new(params, sym_len));
+            } else if self.plans[0].is_none() {
+                self.plans[0] = Some(CachedBlockPlan::new(params));
                 0
             } else {
-                if self.solvers[1].is_none() {
-                    self.solvers[1] = Some(CachedBlockSolver::new(params, sym_len));
+                if self.plans[1].is_none() {
+                    self.plans[1] = Some(CachedBlockPlan::new(params));
                 }
                 1
             };
-            let solver = self.solvers[slot]
-                .as_mut()
-                .expect("solver slot initialized above");
+            let plan = self.plans[slot]
+                .as_ref()
+                .expect("plan slot initialized above");
             block
-                .ensure_prepared_with(solver)
+                .ensure_prepared_with(plan, &mut self.plan_scratch)
                 .map_err(ObjectEncodeError::Encode)?;
             self.prepared_blocks += 1;
             if self.prepared_blocks == block_count {
-                self.solvers = [None, None];
+                self.plans = [None, None];
+                self.plan_scratch = HybridPlanScratch::new();
             }
         }
         block

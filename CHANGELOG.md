@@ -19,12 +19,14 @@ releases follow [Semantic Versioning](https://semver.org/).
   `ObjectEncoder`/`ObjectDecoder` (per-block coding, atomic §4.4.2
   `push_packet` ingestion with zero-alloc short-tail padding extension, and
   exact `F`-octet reassembly).
-- The algebraic block codec: `SourceBlockEncoder` (systematic symbols,
-  on-demand repairs over solved intermediates) and the stateful
-  `SourceBlockDecoder` (deduplicated ingest, rank deficiency as
-  `NeedMoreSymbols` status, missing-source regeneration, bounded-memory
-  zero-alloc post-completion verification, inconsistency as a typed error;
-  `try_decode` re-verifies retained equations).
+- The algebraic block codec: `EncodingPlan` (symbol-size-independent
+  precompiled constraint factorization), `SourceBlockEncoder` (systematic
+  symbols, on-demand repairs over solved intermediates, and eager
+  `with_plan` construction), and the stateful `SourceBlockDecoder`
+  (deduplicated ingest, rank deficiency as `NeedMoreSymbols` status,
+  missing-source regeneration, bounded-memory zero-alloc post-completion
+  verification, inconsistency as a typed error; `try_decode` re-verifies
+  retained equations).
 - The frozen RFC 6330 tables (`V0`–`V3`, degree thresholds, all 477 Table 2
   rows) and constraint/tuple generators behind a single visibility-only
   `internals` facade (`raptor_q::internals`), with an IETF Trust Simplified
@@ -47,7 +49,7 @@ releases follow [Semantic Versioning](https://semver.org/).
 - Enforced single canonical export paths at the crate root and consolidated
   all unstable exports under `raptor_q::internals`.
 - Upgraded runtime dependencies to published SemVer caret floors
-  (`fgf = "4.5.0"`, `gfm = "2.2.3"`) and raised MSRV to Rust 1.93.
+  (`fgf = "4.5.0"`, `gfm = "2.3.0"`) and raised MSRV to Rust 1.93.
 - Object construction hoists sub-block offset sums out of per-symbol loops,
   partitions contiguous `N = 1` blocks directly into each block's extended
   buffer without an intermediate slab copy, reuses analyzed
@@ -72,3 +74,9 @@ releases follow [Semantic Versioning](https://semver.org/).
 - Verified bidirectional RFC 6330 wire interoperability against `raptorq` and
   added `wchannel`-driven noisy packet-channel and §5.8 empirical compliance
   tests.
+- Stored `K * T` source slabs rather than `K' * T` zero-padded buffers in
+  `SourceBlockEncoder` and `ObjectEncoder`, switched multi-block `ObjectEncoder`
+  caching to compiled `EncodingPlan` + shared `HybridPlanScratch`, pre-reserved
+  `Hybrid` equation capacity in encoders and decoders, sized decoder repair
+  storage proportionally to missing source symbols, and replaced manual XOR
+  row loops with `Matrix::gather_rows_into`.

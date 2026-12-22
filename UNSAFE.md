@@ -27,8 +27,9 @@ and an adjacent `SINCE–THUS` safety proof.
 
 | Where | Why unsafe remains |
 | --- | --- |
-| `benchmarks/native/src/lib.rs`: `unsafe extern "C"` block | Declarations of the cgo-exported C ABI entry points in `benchmarks/native/go/main.go` wrapping `mstephenholl/graptor-q` and `xssnick/raptorq`; each signature matches its exact cgo prototype. |
-| `benchmarks/native/src/lib.rs`: `graptorq_{prepare,decode,object_encode,object_decode}`, `GraptorqEncoder::{new,repairs}`, `Drop for GraptorqEncoder`, `xssnick_{prepare,decode}`, `XssnickEncoder::{new,repairs}`, `Drop for XssnickEncoder` | Synchronous calls into the Go c-archive adapters over live slices whose lengths are asserted before each call; Go-side encoder handles are owned uniquely and freed once in `Drop`. |
+| `benchmarks/native/src/lib.rs`: `unsafe extern "C"` block | Declarations of the cgo-exported C ABI entry points in `benchmarks/native/go/main.go` wrapping `mstephenholl/graptor-q`, `xssnick/raptorq`, and Go runtime memory-stats sampling; each signature matches its exact cgo prototype. |
+| `benchmarks/native/src/lib.rs`: `graptorq_{prepare,decode,object_encode,object_decode}`, `GraptorqEncoder::{new,repairs}`, `Drop for GraptorqEncoder`, `xssnick_{prepare,decode}`, `XssnickEncoder::{new,repairs}`, `Drop for XssnickEncoder`, `go_memstats` | Synchronous calls into the Go c-archive adapters over live slices or stack out-pointers whose lengths and alignment are verified before each call; Go-side encoder handles are owned uniquely and freed once in `Drop`. |
+| `benchmarks/native/src/bin/alloc_profile.rs`: `CountingAllocator` (`GlobalAlloc::{alloc,alloc_zeroed,dealloc,realloc}`) | Standalone dev-only allocation profiler measuring per-operation allocation counts and allocated bytes; forwards unchanged pointers and layouts to `std::alloc::System`, using a const-initialized `thread_local!` `Cell`, fallible `try_with`, and wrapping arithmetic to avoid re-entrancy or unwinding. |
 
 These bindings execute foreign Go code that Miri cannot interpret, so they have
 no Miri target; the harness verifies byte-for-byte repair symbol and decoded

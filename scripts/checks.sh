@@ -83,13 +83,13 @@ case "${cmd}" in
         cargo +"${MSRV}" check --all-features --all-targets
         ;;
     package)
-        scratch=$(mktemp -d /tmp/"${CRATE}"-package-check.XXXXXXXX)
+        scratch=$(mktemp -d "${TMPDIR:-/tmp}/${CRATE}-package-check.XXXXXXXX")
         trap 'rm -rf "${scratch}"' EXIT
         mkdir "${scratch}/source" "${scratch}/package"
         tar --exclude=.git --exclude=.sheaf --exclude=.plans --exclude=.lucid \
             --exclude=target --exclude=bench-records --exclude=__pycache__ -cf - . \
             | tar -xf - -C "${scratch}/source"
-        (cd "${scratch}/source" && cargo package --allow-dirty --no-verify)
+        (cd "${scratch}/source" && CARGO_TARGET_DIR="${scratch}/source/target" cargo package --allow-dirty --no-verify)
         archives=("${scratch}/source/target/package/"*.crate)
         [[ "${#archives[@]}" -eq 1 ]] || { printf 'package_archive_count count=%s\n' "${#archives[@]}" >&2; exit 1; }
         if tar -tf "${archives[0]}" | grep -qE '/(api|benchmarks|scripts|\.plans|\.github)/'; then
@@ -116,7 +116,7 @@ case "${cmd}" in
         git -C "${crate_dir}" checkout HEAD -- Cargo.lock 2>/dev/null || true
         cargo package --allow-dirty
         archive=$(ls -t target/package/*.crate | head -1)
-        staging=$(mktemp -d)
+        staging=$(mktemp -d "${TMPDIR:-/tmp}/${CRATE}-publish.XXXXXXXX")
         tar xf "${archive}" -C "${staging}"
         cd "${staging}"/*/
         rm -f Cargo.toml.orig

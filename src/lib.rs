@@ -31,8 +31,8 @@
 //!   4-octet FEC Payload IDs and multi-symbol packet views.
 //! * [`EncodingSymbolId`], [`InternalSymbolId`], [`SourceBlockNumber`] —
 //!   wire identifier newtypes and ESI/ISI translation.
-//! * [`SourceBlockEncoder`], [`SourceBlockDecoder`], [`DecodeStatus`] — the
-//!   algebraic block codec over one source block.
+//! * [`EncodingPlan`], [`SourceBlockEncoder`], [`SourceBlockDecoder`],
+//!   [`DecodeStatus`] — the algebraic block codec over one source block.
 //! * [`ObjectEncoder`], [`ObjectDecoder`], [`ObjectEncodeError`],
 //!   [`ObjectDecodeError`] — object-delivery encoder and decoder.
 //! * [`WireError`], [`ParameterError`], [`EncodeError`], [`DecodeError`] —
@@ -90,7 +90,7 @@ mod wire;
 #[cfg(feature = "internals")]
 pub mod internals;
 
-pub use block::{DecodeStatus, SourceBlockDecoder, SourceBlockEncoder};
+pub use block::{DecodeStatus, EncodingPlan, SourceBlockDecoder, SourceBlockEncoder};
 pub use error::{DecodeError, EncodeError, ParameterError, WireError};
 pub use id::{EncodingSymbolId, InternalSymbolId, SourceBlockNumber};
 pub use object::{ObjectDecodeError, ObjectDecoder, ObjectEncodeError, ObjectEncoder};
