@@ -6,6 +6,8 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-22
+
 ### Added
 
 - The RFC 6330 object-delivery scheme: `Oti` (12-octet combined and split
