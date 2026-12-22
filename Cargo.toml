@@ -1,11 +1,10 @@
 [package]
 name = "raptor-q"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
 autotests = false
 license = "MIT"
-publish = false
 description = "RFC 6330 RaptorQ encoding and decoding."
 repository = "https://github.com/nanithefkuc/raptor-q"
 readme = "README.md"

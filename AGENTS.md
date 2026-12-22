@@ -19,7 +19,7 @@ second Gaussian elimination (`X2`, `X4`).
 
 ## Toolchain, Dependencies & Feature Matrix
 
-- Package: `raptor-q` (`publish = false`, MIT; RFC table code components carry
+- Package: `raptor-q` (MIT, crates.io; RFC table code components carry
   the IETF Trust Simplified BSD notice in `src/tables.rs`).
 - MSRV: Rust `1.93`, edition `2024`, `#![cfg_attr(not(feature = "std"), no_std)]`
   + `alloc`, `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`,
