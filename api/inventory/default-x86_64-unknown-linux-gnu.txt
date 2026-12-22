@@ -249,6 +249,20 @@ impl core::marker::Unpin for raptor_q::WireError
 impl core::marker::UnsafeUnpin for raptor_q::WireError
 impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::WireError
 impl core::panic::unwind_safe::UnwindSafe for raptor_q::WireError
+pub struct raptor_q::EncodingPlan
+impl raptor_q::EncodingPlan
+pub const fn raptor_q::EncodingPlan::extended_symbols(&self) -> u32
+pub fn raptor_q::EncodingPlan::new(u32) -> core::result::Result<Self, raptor_q::ParameterError>
+pub const fn raptor_q::EncodingPlan::source_symbols(&self) -> u32
+impl core::fmt::Debug for raptor_q::EncodingPlan
+pub fn raptor_q::EncodingPlan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for raptor_q::EncodingPlan
+impl core::marker::Send for raptor_q::EncodingPlan
+impl core::marker::Sync for raptor_q::EncodingPlan
+impl core::marker::Unpin for raptor_q::EncodingPlan
+impl core::marker::UnsafeUnpin for raptor_q::EncodingPlan
+impl core::panic::unwind_safe::RefUnwindSafe for raptor_q::EncodingPlan
+impl core::panic::unwind_safe::UnwindSafe for raptor_q::EncodingPlan
 pub struct raptor_q::EncodingSymbolId(_)
 impl raptor_q::EncodingSymbolId
 pub const raptor_q::EncodingSymbolId::MAX_VALUE: u32
@@ -490,6 +504,7 @@ impl raptor_q::SourceBlockEncoder
 pub fn raptor_q::SourceBlockEncoder::encode_into(&mut self, raptor_q::EncodingSymbolId, &mut [u8]) -> core::result::Result<(), raptor_q::EncodeError>
 pub fn raptor_q::SourceBlockEncoder::new(u32, usize, &[u8]) -> core::result::Result<Self, raptor_q::ParameterError>
 pub const fn raptor_q::SourceBlockEncoder::source_symbols(&self) -> u32
+pub fn raptor_q::SourceBlockEncoder::with_plan(&raptor_q::EncodingPlan, usize, &[u8]) -> core::result::Result<Self, raptor_q::ParameterError>
 impl core::fmt::Debug for raptor_q::SourceBlockEncoder
 pub fn raptor_q::SourceBlockEncoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for raptor_q::SourceBlockEncoder

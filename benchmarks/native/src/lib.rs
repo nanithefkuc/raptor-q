@@ -65,6 +65,8 @@ unsafe extern "C" {
         count: usize,
         out: *mut u8,
     ) -> c_int;
+
+    fn rq_go_memstats(out_mallocs: *mut u64, out_total_alloc: *mut u64);
 }
 
 /// Prepare a single `graptor-q` block encoder and emit repair symbol `ESI = k`.
@@ -289,4 +291,19 @@ pub fn xssnick_decode(k: u32, t: usize, esis: &[u32], syms: &[u8], out: &mut [u8
         )
     };
     assert_eq!(rc, 0, "xssnick/raptorq decode failed with rc={rc}");
+}
+
+/// Read Go runtime cumulative `(mallocs, total_alloc_bytes)` counters via
+/// `runtime.ReadMemStats`.
+#[allow(unsafe_code)]
+pub fn go_memstats() -> (u64, u64) {
+    let mut mallocs = 0u64;
+    let mut total_alloc = 0u64;
+    // SAFETY:
+    // MEMORY VALIDITY
+    // SINCE: `mallocs` and `total_alloc` are live, aligned, disjoint stack
+    //        `u64` variables for the duration of the synchronous C call.
+    // THUS: `rq_go_memstats` writes exactly one `u64` to each out-pointer.
+    unsafe { rq_go_memstats(&mut mallocs, &mut total_alloc) };
+    (mallocs, total_alloc)
 }

@@ -27,8 +27,8 @@ second Gaussian elimination (`X2`, `X4`).
 - Runtime dependencies (SemVer caret floors per `U4`, `default-features = false`,
   `features = ["alloc"]`):
   - `fgf = "4.5.0"`
-  - `gfm = "2.2.3"`
-- Dev-dependencies: `wchannel` (`tag = "v0.2.0"`, `U8`), `criterion = "0.8.2"`,
+  - `gfm = "2.3.0"`
+- Dev-dependencies: `wchannel` (`tag = "v0.2.1"`, `U8`), `criterion = "0.8.2"`,
   `raptorq = "2.0.2"` (non-wasm cross-interop & competitor benchmarks).
 - Features:
   - `default = ["std", "simd"]`
@@ -47,7 +47,7 @@ Every stable item has one canonical path at the crate root; no backend facts or
 | --- | --- |
 | Wire & OTI | `FEC_ENCODING_ID`, `COMMON_OTI_LEN`, `SCHEME_SPECIFIC_OTI_LEN`, `OTI_LEN`, `MAX_TRANSFER_LENGTH`, `Oti`, `OtiError`, `derive_oti`, `PayloadId`, `PAYLOAD_ID_LEN`, `Packet`, `PacketSymbols` |
 | Geometry & IDs | `Geometry`, `SourceBlockNumber`, `EncodingSymbolId`, `InternalSymbolId` |
-| Block codec | `SourceBlockEncoder`, `SourceBlockDecoder`, `DecodeStatus` |
+| Block codec | `EncodingPlan`, `SourceBlockEncoder`, `SourceBlockDecoder`, `DecodeStatus` |
 | Object codec | `ObjectEncoder`, `ObjectDecoder`, `ObjectEncodeError`, `ObjectDecodeError` |
 | Errors | `WireError`, `ParameterError`, `EncodeError`, `DecodeError` (all `#[non_exhaustive]`, unconditional `core::error::Error`) |
 | `raptor_q::internals` | Feature-gated (`internals = []`), unstable: `V0..V3`, `TABLE_2`, `DEGREE_THRESHOLDS`, `MAX_K_PRIME`, `Parameters`, `is_prime`, `smallest_prime_at_least`, `rand`, `Tuple`, `deg`, `tuple`, `enc_support`, `constraints::{ldpc, hdpc}` |

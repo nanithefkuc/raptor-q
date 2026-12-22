@@ -5,4 +5,4 @@ pub(crate) mod decoder;
 pub(crate) mod encoder;
 
 pub use decoder::{DecodeStatus, SourceBlockDecoder};
-pub use encoder::SourceBlockEncoder;
+pub use encoder::{EncodingPlan, SourceBlockEncoder};

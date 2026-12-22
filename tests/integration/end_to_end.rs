@@ -4,7 +4,7 @@
 use super::fixtures;
 
 use raptor_q::{
-    DecodeError, DecodeStatus, EncodingSymbolId, ParameterError, SourceBlockDecoder,
+    DecodeError, DecodeStatus, EncodingPlan, EncodingSymbolId, ParameterError, SourceBlockDecoder,
     SourceBlockEncoder,
 };
 
@@ -81,18 +81,15 @@ fn repair_only_symbols_recover_the_block() {
 
 #[test]
 fn mixed_loss_patterns_recover() {
-    let mut rng_state = 0xC0FFEE_u64;
-    let mut draw = move |bound: u64| {
-        rng_state = rng_state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((rng_state >> 33) % bound) as usize
-    };
+    use core::num::NonZeroU64;
+    use wchannel::rng::{Domain, Seed};
+
+    let mut rng = Seed::new(0xC0FFEE).stream(0).rng(Domain::PatternSupport);
     for &k in &[1u32, 5, 10, 22, 45, 100, 170] {
         for &t in &[1usize, 4, 16] {
             let source = noise(k as usize * t, 0x5EED_0000 ^ u64::from(k * 31 + t as u32));
             let mut encoder = SourceBlockEncoder::new(k, t, &source).expect("valid block");
-            let lost: usize = 1 + draw(u64::from(k));
+            let lost: usize = 1 + rng.below_u64(NonZeroU64::new(u64::from(k)).unwrap()) as usize;
             let mut decoder = SourceBlockDecoder::new(k, t).expect("valid block");
             let mut out = vec![0u8; t];
             let mut repairs_sent = 0u32;
@@ -461,54 +458,50 @@ fn wchannel_packet_loss_reordering_duplication_and_burst_recovery() {
 }
 
 /// RFC 6330 §5.8 empirical compliance check using deterministic `wchannel`
-/// random 24-bit ESIs: checks failure rates at overhead `0`, `1`, and `2`.
+/// sparse 24-bit ESI sampling (`O(weight)` storage): checks failure rates at
+/// overhead `0`, `1`, and `2`.
 #[test]
 fn section_5_8_random_esi_overhead_compliance() {
-    use core::num::NonZeroU64;
-    use wchannel::rng::{Domain, Seed};
+    use wchannel::pattern::PatternSampler;
+    use wchannel::rng::Seed;
 
-    let bound = NonZeroU64::new(u64::from(EncodingSymbolId::MAX_VALUE) + 1).unwrap();
+    let population = u64::from(EncodingSymbolId::MAX_VALUE) + 1;
     let trials = 60usize;
     let t = 4usize;
 
     for &(k, seed_tag) in &[(10u32, 1u64), (50u32, 2u64), (100u32, 3u64)] {
         let source = noise(k as usize * t, 0x5800 ^ u64::from(k));
         let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
-        let mut rng = Seed::new(0x0000_0508_6330_0000 + seed_tag)
-            .stream(u64::from(k))
-            .rng(Domain::PatternSupport);
+        let mut sampler =
+            PatternSampler::new(Seed::new(0x0000_0508_6330_0000 + seed_tag).stream(u64::from(k)));
 
         let mut fail_0 = 0usize;
         let mut fail_1 = 0usize;
         let mut fail_2 = 0usize;
         let mut sym = vec![0u8; t];
-        let mut chosen = Vec::with_capacity(k as usize + 2);
+        let mut chosen = vec![0u64; k as usize + 2];
 
         for _ in 0..trials {
-            chosen.clear();
-            while chosen.len() < k as usize + 2 {
-                let candidate = rng.below_u64(bound) as u32;
-                if !chosen.contains(&candidate) {
-                    chosen.push(candidate);
-                }
-            }
+            sampler.sparse_support_into(population, &mut chosen);
             let mut decoder = SourceBlockDecoder::new(k, t).unwrap();
             for &x in &chosen[..k as usize] {
-                encoder.encode_into(esi(x), &mut sym).unwrap();
-                decoder.push(esi(x), &sym).unwrap();
+                encoder.encode_into(esi(x as u32), &mut sym).unwrap();
+                decoder.push(esi(x as u32), &sym).unwrap();
             }
             if !decoder.is_complete() {
                 fail_0 += 1;
                 encoder
-                    .encode_into(esi(chosen[k as usize]), &mut sym)
+                    .encode_into(esi(chosen[k as usize] as u32), &mut sym)
                     .unwrap();
-                decoder.push(esi(chosen[k as usize]), &sym).unwrap();
+                decoder.push(esi(chosen[k as usize] as u32), &sym).unwrap();
                 if !decoder.is_complete() {
                     fail_1 += 1;
                     encoder
-                        .encode_into(esi(chosen[k as usize + 1]), &mut sym)
+                        .encode_into(esi(chosen[k as usize + 1] as u32), &mut sym)
                         .unwrap();
-                    decoder.push(esi(chosen[k as usize + 1]), &sym).unwrap();
+                    decoder
+                        .push(esi(chosen[k as usize + 1] as u32), &sym)
+                        .unwrap();
                     if !decoder.is_complete() {
                         fail_2 += 1;
                     }
@@ -796,16 +789,23 @@ fn systematic_fast_path_and_post_completion_transitions_stay_sound() {
 
 #[test]
 fn multiblock_object_encoder_reuses_solver_across_same_and_different_k_prime() {
-    use raptor_q::{Geometry, ObjectEncoder, Oti, SourceBlockNumber};
+    use raptor_q::{DecodeStatus, Geometry, ObjectDecoder, ObjectEncoder, Oti, SourceBlockNumber};
 
-    // Case A: Kt = 63, Z = 4 => KL = 16 (K'=16) for blocks 0..3 and KS = 15 (K'=16)
-    // for block 3: exercises shared-K' dirty_up_to zeroing!
+    // Case A: Kt = 63, Z = 4 => KL = 16 (K'=18) for blocks 0..3 and KS = 15 (K'=18)
+    // for block 3: exercises shared-K' padding handling in `CachedBlockPlan`!
     // Case B: Kt = 41, Z = 4 => KL = 11 (K'=12) for block 0 and KS = 10 (K'=10)
-    // for blocks 1..4: exercises both solver slots!
-    for &(f, t, z) in &[(63 * 16u64, 16u16, 4u8), (41 * 16u64, 16u16, 4u8)] {
+    // for blocks 1..4: exercises both plan slots!
+    // Case C: Kt = 397, Z = 4 => KL = 100 (K'=101) for block 0 and KS = 99 (K'=101)
+    // for blocks 1..4: larger mixed KL/KS blocks sharing K'!
+    for &(f, t, z) in &[
+        (63 * 16u64, 16u16, 4u8),
+        (41 * 16u64, 16u16, 4u8),
+        (397 * 16u64, 16u16, 4u8),
+    ] {
         let object = noise(f as usize, 0x5017 ^ f);
         let geo = Geometry::new(Oti::new(f, t, z, 1, 1).unwrap()).unwrap();
         let mut obj_enc = ObjectEncoder::new(geo.clone(), &object).unwrap();
+        let mut obj_dec = ObjectDecoder::new(geo.clone()).unwrap();
         let mut obj_out = vec![0u8; usize::from(t)];
         let mut blk_out = vec![0u8; usize::from(t)];
 
@@ -825,6 +825,215 @@ fn multiblock_object_encoder_reuses_solver_across_same_and_different_k_prime() {
                 solo.encode_into(esi(repair_esi), &mut blk_out).unwrap();
                 assert_eq!(obj_out, blk_out, "f={f} z={z} sbn={sbn} esi={repair_esi}");
             }
+            // Drop the first two source symbols of each block and recover via repairs.
+            for m in 2..k {
+                obj_enc
+                    .encode_into(SourceBlockNumber::new(sbn), esi(m), &mut obj_out)
+                    .unwrap();
+                obj_dec
+                    .push(SourceBlockNumber::new(sbn), esi(m), &obj_out)
+                    .unwrap();
+            }
+            let mut repair_esi = k;
+            while obj_dec.block_status(sbn).unwrap() != DecodeStatus::Complete {
+                obj_enc
+                    .encode_into(SourceBlockNumber::new(sbn), esi(repair_esi), &mut obj_out)
+                    .unwrap();
+                obj_dec
+                    .push(SourceBlockNumber::new(sbn), esi(repair_esi), &obj_out)
+                    .unwrap();
+                repair_esi += 1;
+            }
+        }
+        assert!(obj_dec.is_complete());
+        let mut recovered = vec![0u8; f as usize];
+        obj_dec.write_object_into(&mut recovered).unwrap();
+        assert_eq!(recovered, object, "f={f} z={z} decode mismatch");
+    }
+
+    // Case D: Sub-blocked (N > 1) padded multi-block object with mixed KL/KS sharing K'.
+    let f = 403 * 16 - 5;
+    let (t, z, n, al) = (16u16, 4u8, 2u16, 4u8);
+    let object = noise(f as usize, 0x5018);
+    let geo = Geometry::new(Oti::new(f, t, z, n, al).unwrap()).unwrap();
+    let mut obj_enc = ObjectEncoder::new(geo.clone(), &object).unwrap();
+    let mut obj_dec = ObjectDecoder::new(geo.clone()).unwrap();
+    let mut sym = vec![0u8; usize::from(t)];
+    for sbn in 0..z {
+        let k = geo.source_block_symbols(sbn);
+        for m in 1..k {
+            obj_enc
+                .encode_into(SourceBlockNumber::new(sbn), esi(m), &mut sym)
+                .unwrap();
+            obj_dec
+                .push(SourceBlockNumber::new(sbn), esi(m), &sym)
+                .unwrap();
+        }
+        let mut repair_esi = k;
+        while obj_dec.block_status(sbn).unwrap() != DecodeStatus::Complete {
+            obj_enc
+                .encode_into(SourceBlockNumber::new(sbn), esi(repair_esi), &mut sym)
+                .unwrap();
+            obj_dec
+                .push(SourceBlockNumber::new(sbn), esi(repair_esi), &sym)
+                .unwrap();
+            repair_esi += 1;
         }
     }
+    let mut recovered = vec![0u8; f as usize];
+    obj_dec.write_object_into(&mut recovered).unwrap();
+    assert_eq!(recovered, object);
+}
+
+#[test]
+fn encoding_plan_validates_k_and_exposes_metadata_and_traits() {
+    fn assert_send_sync_debug<T: core::fmt::Debug + Send + Sync>() {}
+    assert_send_sync_debug::<EncodingPlan>();
+
+    assert_eq!(
+        EncodingPlan::new(0).unwrap_err(),
+        ParameterError::UnsupportedK { k: 0, max: 56_403 }
+    );
+    assert_eq!(
+        EncodingPlan::new(56_404).unwrap_err(),
+        ParameterError::UnsupportedK {
+            k: 56_404,
+            max: 56_403,
+        }
+    );
+
+    for &(k, expected_k_prime) in &[(1u32, 10u32), (7, 10), (10, 10), (100, 101), (101, 101)] {
+        let plan = EncodingPlan::new(k).unwrap();
+        assert_eq!(plan.source_symbols(), k);
+        assert_eq!(plan.extended_symbols(), expected_k_prime);
+        assert!(format!("{plan:?}").contains("EncodingPlan"));
+    }
+}
+
+#[test]
+fn source_block_encoder_with_plan_error_parity_with_new() {
+    for &k in &[10u32, 11] {
+        let plan = EncodingPlan::new(k).unwrap();
+        assert_eq!(
+            SourceBlockEncoder::with_plan(&plan, 0, &[]).unwrap_err(),
+            SourceBlockEncoder::new(k, 0, &[]).unwrap_err()
+        );
+        assert_eq!(
+            SourceBlockEncoder::with_plan(&plan, 4, &[0u8; 3]).unwrap_err(),
+            SourceBlockEncoder::new(k, 4, &[0u8; 3]).unwrap_err()
+        );
+        let too_long = vec![0u8; k as usize * 4 + 1];
+        assert_eq!(
+            SourceBlockEncoder::with_plan(&plan, 4, &too_long).unwrap_err(),
+            SourceBlockEncoder::new(k, 4, &too_long).unwrap_err()
+        );
+        assert_eq!(
+            SourceBlockEncoder::with_plan(&plan, usize::MAX, &[]).unwrap_err(),
+            SourceBlockEncoder::new(k, usize::MAX, &[]).unwrap_err()
+        );
+    }
+
+    let plan1 = EncodingPlan::new(1).unwrap();
+    let mut enc = SourceBlockEncoder::with_plan(&plan1, 4, &[1, 2, 3, 4]).unwrap();
+    assert!(matches!(
+        enc.encode_into(esi(0), &mut [0u8; 3]),
+        Err(raptor_q::EncodeError::WrongBufferSize {
+            expected: 4,
+            got: 3
+        })
+    ));
+}
+
+#[test]
+fn encoding_plan_reuses_across_symbol_sizes_and_k_padding() {
+    // Exercise both K < K' (7 -> 10, 100 -> 101) and K == K' (10 -> 10, 101 -> 101)
+    // across unaligned and aligned symbol sizes using a single compiled plan per K.
+    for &k in &[7u32, 10, 100, 101] {
+        let plan = EncodingPlan::new(k).unwrap();
+        for &t in &[1usize, 3, 17, 64] {
+            let source = noise(k as usize * t, 0x91A4 ^ (u64::from(k) << 16) ^ t as u64);
+            let mut planned = SourceBlockEncoder::with_plan(&plan, t, &source).unwrap();
+            let mut direct = SourceBlockEncoder::new(k, t, &source).unwrap();
+            assert_eq!(planned.source_symbols(), k);
+
+            let mut planned_out = vec![0u8; t];
+            let mut direct_out = vec![0u8; t];
+
+            // Systematic symbols match source and direct encoder.
+            for m in 0..k {
+                planned.encode_into(esi(m), &mut planned_out).unwrap();
+                direct.encode_into(esi(m), &mut direct_out).unwrap();
+                assert_eq!(planned_out, direct_out, "sys k={k} t={t} m={m}");
+                assert_eq!(
+                    planned_out.as_slice(),
+                    &source[m as usize * t..(m as usize + 1) * t]
+                );
+            }
+
+            // Repair symbols (low and high ESIs) match direct encoder byte-for-byte
+            // and decode the original block cleanly.
+            let mut decoder = SourceBlockDecoder::new(k, t).unwrap();
+            for offset in 0..k + 6 {
+                let repair_esi = k + offset;
+                planned
+                    .encode_into(esi(repair_esi), &mut planned_out)
+                    .unwrap();
+                direct
+                    .encode_into(esi(repair_esi), &mut direct_out)
+                    .unwrap();
+                assert_eq!(
+                    planned_out, direct_out,
+                    "repair k={k} t={t} esi={repair_esi}"
+                );
+                if !decoder.is_complete() {
+                    decoder.push(esi(repair_esi), &planned_out).unwrap();
+                }
+            }
+            assert_eq!(decoder.source_block(), Some(source.as_slice()));
+
+            let high_esi = k + 5_000;
+            planned
+                .encode_into(esi(high_esi), &mut planned_out)
+                .unwrap();
+            direct.encode_into(esi(high_esi), &mut direct_out).unwrap();
+            assert_eq!(planned_out, direct_out, "high repair k={k} t={t}");
+
+            // Systematic symbols remain bit-identical after `direct` has
+            // transitioned to its prepared intermediate-only representation.
+            for m in 0..k {
+                direct.encode_into(esi(m), &mut direct_out).unwrap();
+                assert_eq!(
+                    direct_out.as_slice(),
+                    &source[m as usize * t..(m as usize + 1) * t],
+                    "post-repair sys k={k} t={t} m={m}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn decoder_with_mostly_systematic_traffic_sizes_and_grows_repairs_cleanly() {
+    let (k, t) = (100u32, 16usize);
+    let source = noise(k as usize * t, 0xDEC0_DE01);
+    let mut encoder = SourceBlockEncoder::new(k, t, &source).unwrap();
+    let mut decoder = SourceBlockDecoder::new(k, t).unwrap();
+
+    // Feed 90 systematic symbols first (missing = 10, proportional initial cap = 14).
+    for m in 0..90u32 {
+        decoder
+            .push(esi(m), &source[m as usize * t..][..t])
+            .unwrap();
+    }
+
+    // Feed repairs until complete, verifying proportional repair capacity
+    // handles missing symbol recovery seamlessly.
+    let mut out = vec![0u8; t];
+    let mut r = k;
+    while !decoder.is_complete() {
+        encoder.encode_into(esi(r), &mut out).unwrap();
+        decoder.push(esi(r), &out).unwrap();
+        r += 1;
+    }
+    assert_eq!(decoder.source_block(), Some(source.as_slice()));
 }

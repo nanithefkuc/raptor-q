@@ -38,10 +38,10 @@ internals = []
 # generator 2) is the RFC 6330 octet field; `gfm::hybrid::Hybrid` is the
 # inactivation solver.
 fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
-gfm = { version = "2.2.3", default-features = false, features = ["alloc"] }
+gfm = { version = "2.3.0", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.1" }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

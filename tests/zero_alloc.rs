@@ -6,8 +6,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use raptor_q::{
-    DecodeError, DecodeStatus, EncodingSymbolId, Geometry, ObjectDecoder, ObjectEncoder, Oti,
-    Packet, PayloadId, SourceBlockDecoder, SourceBlockEncoder, SourceBlockNumber,
+    DecodeError, DecodeStatus, EncodingPlan, EncodingSymbolId, Geometry, ObjectDecoder,
+    ObjectEncoder, Oti, Packet, PayloadId, SourceBlockDecoder, SourceBlockEncoder,
+    SourceBlockNumber,
 };
 
 /// A global allocator that counts calls to `alloc` on the current thread.
@@ -104,6 +105,23 @@ fn steady_state_allocates_nothing() {
         }
     });
     assert_eq!(sources, 0, "systematic symbol access");
+
+    // ---- Planned encoder: zero allocations from first repair onward. ----
+    let plan = EncodingPlan::new(k).unwrap();
+    let mut planned = SourceBlockEncoder::with_plan(&plan, t, &source).unwrap();
+    let planned_repairs = count_of(&mut || {
+        for esi_value in k..k + 64 {
+            planned.encode_into(esi(esi_value), &mut out).unwrap();
+        }
+    });
+    assert_eq!(planned_repairs, 0, "planned steady-state repair generation");
+
+    let planned_sources = count_of(&mut || {
+        for esi_value in 0..k {
+            planned.encode_into(esi(esi_value), &mut out).unwrap();
+        }
+    });
+    assert_eq!(planned_sources, 0, "planned systematic symbol access");
 
     // ---- Decoder: ingest within reserved capacity, duplicate ingest,
     // re-solves, and recovery all allocate nothing after warm-up. ----

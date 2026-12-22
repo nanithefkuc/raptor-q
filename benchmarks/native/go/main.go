@@ -362,4 +362,12 @@ func rq_xssnick_decode(
 	return 0
 }
 
+//export rq_go_memstats
+func rq_go_memstats(outMallocs *C.uint64_t, outTotalAlloc *C.uint64_t) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	*outMallocs = C.uint64_t(m.Mallocs)
+	*outTotalAlloc = C.uint64_t(m.TotalAlloc)
+}
+
 func main() {}
